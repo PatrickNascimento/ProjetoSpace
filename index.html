@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Projeto Space — Simulador do Sistema Solar</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="vignette"></div>
+
+<!-- Barra superior -->
+<header id="hud-top">
+  <div class="chip" id="met">T+ 00:00:00</div>
+  <div class="chip phase" id="phase">PRÉ-LANÇAMENTO</div>
+  <div class="chip warp" id="warp-ind">×1</div>
+</header>
+<div id="impact-banner" class="hidden">⚠ IMPACTO PREVISTO</div>
+<div id="approach-banner" class="hidden">⚠ PERÍMETRO</div>
+<div id="align-banner" class="hidden">⟳ ALINHANDO ROTA</div>
+
+<!-- Menu esquerdo -->
+<aside id="menu" class="panel">
+  <h1>NAVE&nbsp;ESTELAR</h1>
+
+  <div id="cfg">
+    <div class="grp">
+      <div class="grp-t">MATERIAL DA ESPAÇONAVE</div>
+      <label class="opt"><input type="radio" name="mat" value="al" checked>
+        <span>Alumínio-lítio <em>estrutura padrão</em></span></label>
+      <label class="opt"><input type="radio" name="mat" value="ti">
+        <span>Titânio Ti-6Al-4V <em>−12% massa estrutural</em></span></label>
+      <label class="opt"><input type="radio" name="mat" value="cf">
+        <span>Compósito de carbono <em>−25% massa estrutural</em></span></label>
+    </div>
+
+    <div class="grp">
+      <div class="grp-t">TRIPULANTES: <b id="crew-val">3</b></div>
+      <input type="range" id="crew" min="1" max="6" value="3">
+      <div class="mini">cada tripulante consome 0,84 kg de O₂/dia</div>
+    </div>
+
+    <div class="grp">
+      <div class="grp-t">TANQUE DE PROPELENTE: <b id="fuel-val">500</b> t</div>
+      <input type="range" id="fuel" min="200" max="1000" step="25" value="500">
+      <div class="mini">mais propelente = mais Δv disponível</div>
+    </div>
+
+    <div class="grp">
+      <div class="grp-t">SUPRIMENTO DE O₂: <b id="o2-val">15</b> DIAS</div>
+      <input type="range" id="o2days" min="7" max="400" value="15">
+      <div class="mini">viagens a outros planetas levam meses!</div>
+    </div>
+
+    <div class="stats" id="cfg-stats"></div>
+
+    <button id="launch" class="big">LANÇAR ▸</button>
+  </div>
+
+  <div id="flight" class="hidden">
+    <div class="grp">
+      <div class="grp-t">DESTINO</div>
+      <select id="dest"></select>
+      <button id="travel-btn">VIAJAR ▸</button>
+    </div>
+    <button id="ap-btn" class="on">PILOTO AUTOMÁTICO: ON</button>
+    <button id="map-btn">🗺 MAPA ORBITAL — M</button>
+    <div class="grp sas-grp">
+      <div class="grp-t">SAS — ATITUDE <button id="sas-btn" class="mini-btn on">ON</button></div>
+      <div class="sas-btns">
+        <button data-sas="hold" class="on">SEGURAR</button>
+        <button data-sas="pro">PRO</button>
+        <button data-sas="retro">RETRO</button>
+        <button data-sas="radin">R.IN</button>
+        <button data-sas="radout">R.OUT</button>
+        <button data-sas="tgt">ALVO</button>
+      </div>
+    </div>
+    <button id="cut-btn" class="warn">✕ CORTAR MOTOR / ABORTAR</button>
+    <button id="fix-btn" disabled>NAV: CORRIGIR ÓRBITA</button>
+    <button id="retrace-btn" disabled>NAV: RETRAÇAR ROTA</button>
+    <button id="cap-btn" disabled>ENTRAR EM ÓRBITA</button>
+    <button id="land-btn" disabled>ATERRISSAR</button>
+    <button id="eva-btn" disabled>SAÍDA EVA</button>
+    <button id="dep-btn" disabled>DECOLAR</button>
+    <button id="refuel-btn" class="cheat">⛽ REABASTECER — TESTE</button>
+    <label class="cheat-opt"><input type="checkbox" id="inf-fuel" checked>
+      <span>∞ COMBUSTÍVEL INFINITO — teste</span></label>
+    <div class="grp">
+      <div class="grp-t">SONDA DE JANELA — INTERVALO: <b id="probe-val">×1</b></div>
+      <input type="range" id="probe-cad" min="0" max="4" value="1" step="1">
+      <div class="mini">sonda a cada ~45 s local · ~1 h solar — espaçar poupa CPU mas pode perder o instante exato da janela</div>
+    </div>
+    <div class="hint">
+      Z acelerador máx · X abortar queima<br>
+      V cabine · na cabine: ←→ gira · ↑↓ pro/retro<br>
+      ESPAÇO segurado = impulso 30% · C foco da câmera<br>
+      M mapa 2D · T liga/desliga SAS<br>
+      1–9 + 0 tempo · arraste orbita · scroll zoom
+    </div>
+    <button id="restart" class="danger">REINICIAR MISSÃO</button>
+  </div>
+</aside>
+
+<!-- Telemetria direita -->
+<aside id="telemetry" class="panel">
+  <h2>TELEMETRIA</h2>
+  <div class="row"><span>Corpo primário</span><b id="t-body">—</b></div>
+  <div class="row"><span>Altitude</span><b id="t-alt">—</b></div>
+  <div class="row"><span>Velocidade rel.</span><b id="t-spd">—</b></div>
+  <div class="row sub"><span></span><b id="t-kmh" class="kmh">—</b></div>
+  <div class="row"><span>Apoastro</span><b id="t-apo">—</b></div>
+  <div class="row"><span>Periastro</span><b id="t-peri">—</b></div>
+  <div class="row"><span>Alvo</span><b id="t-tgt" class="tgt">—</b></div>
+  <div class="row"><span>Distância ao alvo</span><b id="t-dtgt">—</b></div>
+  <div class="row"><span>Distância da Terra</span><b id="t-dterra">—</b></div>
+  <div class="row"><span>Chegada ao alvo</span><b id="t-eta">—</b></div>
+  <div class="row"><span>Janela em</span><b id="t-win">—</b></div>
+  <div class="row"><span>Δv restante</span><b id="t-dv">—</b></div>
+  <div class="row"><span>Massa total</span><b id="t-mass">—</b></div>
+  <div class="row"><span>Motor</span><b id="t-eng">desligado</b></div>
+  <div class="row"><span>SAS</span><b id="t-sas">—</b></div>
+  <div class="row"><span>Posição X</span><b id="t-x">—</b></div>
+  <div class="row"><span>Posição Y</span><b id="t-y">—</b></div>
+  <div class="row"><span>Posição Z</span><b id="t-z">—</b></div>
+  <div class="row"><span>Câmera → foco</span><b id="t-cam">—</b></div>
+  <div class="row"><span>Cabine / casco</span><b id="t-temp">—</b></div>
+
+  <h2>SISTEMAS</h2>
+  <div class="bar-l">PROPELENTE <span id="t-fuel-pct"></span></div>
+  <div class="bar"><div id="bar-fuel" class="fill fuel"></div></div>
+  <div class="bar-l">OXIGÊNIO <span id="t-o2-txt"></span></div>
+  <div class="bar"><div id="bar-o2" class="fill o2"></div></div>
+  <div class="bar-l">TRIPULAÇÃO <span id="t-crew-txt"></span></div>
+  <div class="bar"><div id="bar-crew" class="fill crew"></div></div>
+
+  <h2>CORPO: <span id="b-name">—</span></h2>
+  <div id="b-info"></div>
+</aside>
+
+<!-- Controles inferiores -->
+<footer id="controls">
+  <div class="thr-box">
+    <label>ACELERADOR <b id="thr-val">0%</b></label>
+    <input type="range" id="throttle" min="0" max="100" value="0">
+    <div class="burn-btns">
+      <button id="pro-btn">PRÓ-GRADE</button>
+      <button id="retro-btn">RETRÓGRADO</button>
+    </div>
+    <div class="burn-btns">
+      <button id="radin-btn">RADIAL ↓</button>
+      <button id="radout-btn">RADIAL ↑</button>
+      <button id="free-btn">LIVRE ←→</button>
+    </div>
+  </div>
+  <div class="warp-box">
+    <label>TEMPO</label>
+    <div id="warps"></div>
+  </div>
+</footer>
+
+<div id="toast-wrap"></div>
+
+<!-- ===== MAPA ORBITAL 2D ===== -->
+<div id="map-wrap" class="hidden">
+  <div id="map-head">
+    <span id="map-title">MAPA ORBITAL</span>
+    <div id="map-btns">
+      <button id="map-loc">LOCAL</button>
+      <button id="map-sys" class="on">SISTEMA</button>
+    </div>
+    <span id="map-hint">scroll = zoom · clique num corpo para torná-lo alvo · M fecha</span>
+    <button id="map-close">✕</button>
+  </div>
+  <canvas id="map"></canvas>
+</div>
+
+<!-- ===== CABINE (primeira pessoa) ===== -->
+<div id="cockpit" class="hidden">
+  <canvas id="cp-hud"></canvas>
+  <!-- palco com a proporção exata da arte — posiciona tudo por % -->
+  <div id="cp-stage">
+    <img id="cp-img" src="cockpit_cut.png" alt="cabine">
+    <div id="cp-warn"></div>
+    <button id="cp-info-btn">INFO ▸</button>
+    <div id="cp-info" class="hidden">
+      <div class="cp-i-h">INFO · <span id="cp-i-name">—</span></div>
+      <div id="cp-i-body"></div>
+    </div>
+    <canvas id="navball" width="132" height="132"></canvas>
+    <div class="cp-val" id="cp-vel">—</div>
+    <div class="cp-val" id="cp-alt">—</div>
+    <div class="cp-val" id="cp-vv">—</div>
+    <div class="cp-val" id="cp-dv">—</div>
+    <div class="cp-val" id="cp-fuel">—</div>
+    <div class="cp-val" id="cp-o2">—</div>
+    <div class="cp-val" id="cp-eng">—</div>
+    <div class="cp-val" id="cp-warp">—</div>
+    <div id="cp-nav">
+      <div class="cp-t-row"><span>ALVO</span><b id="cp-tgt">—</b></div>
+      <div class="cp-t-row"><span>DISTÂNCIA</span><b id="cp-tdist">—</b></div>
+      <div class="cp-t-row"><span>TERRA</span><b id="cp-dterra">—</b></div>
+      <div class="cp-t-row"><span>CHEGADA</span><b id="cp-eta">—</b></div>
+      <div class="cp-t-row"><span>FASE</span><b id="cp-phase">—</b></div>
+      <div class="cp-t-row"><span>SAS</span><b id="cp-sas">—</b></div>
+      <div class="cp-t-row"><span>CÂMERA</span><b id="cp-cam">—</b></div>
+      <div class="cp-t-row"><span>MET</span><b id="cp-met">—</b></div>
+      <div class="cp-keys">V sai · ←→ gira · ↑↓ pro/retro<br>ESPAÇO = impulso 30% · X corta</div>
+    </div>
+    <div id="cp-warps"></div>
+    <div class="cp-thr">
+      <div class="cp-thr-rail"><i id="cp-thr-lever"></i></div>
+      <b id="cp-thr-v">0%</b>
+    </div>
+  </div>
+</div>
+
+<!-- painel do astronauta — aparece durante EVA -->
+<div id="eva-panel" class="hidden">
+  <div class="ep-h">EVA · <span id="ep-name">—</span></div>
+  <div class="ep-row"><span>TRAJE</span><b id="ep-temp">—</b></div>
+  <div class="ep-row"><span>EXTERIOR</span><b id="ep-ext">—</b></div>
+  <div class="ep-row"><span>O₂</span><b id="ep-o2">—</b></div>
+  <div class="ep-row"><span>CORDÃO</span><b>PRESO</b></div>
+  <div class="ep-row"><span>TEMPO EVA</span><b id="ep-met">—</b></div>
+  <div class="ep-keys">B = visão do capacete · setas olham ao redor</div>
+</div>
+
+<!-- bordas suaves do capacete — visão em primeira pessoa do astronauta -->
+<div id="helmet" class="hidden"></div>
+
+<!-- painel de som minimalista -->
+<div id="music">
+  <span id="mus-ico">♪</span>
+  <button id="mus-prev" title="faixa anterior">◂</button>
+  <span id="mus-name">intro</span>
+  <button id="mus-next" title="próxima faixa">▸</button>
+  <button id="mus-play" title="tocar / parar">▶</button>
+  <input type="range" id="mus-vol" min="0" max="100" value="60" title="volume">
+</div>
+
+<div id="overlay" class="hidden">
+  <div id="ov-box">
+    <h1 id="ov-title">FIM DE MISSÃO</h1>
+    <p id="ov-msg"></p>
+    <button id="ov-restart" class="big">NOVA MISSÃO</button>
+  </div>
+</div>
+
+<script src="lib/three.min.js"></script>
+<script src="js/textures.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

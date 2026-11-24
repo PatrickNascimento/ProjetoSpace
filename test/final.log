@@ -1,0 +1,36 @@
+    [trace] phase→count clock=0 met=0 | prim=earth e=0.9966 rp=-6360.0km ra=0.0km alt=0.0km v=0.46km/s
+warp: ×500000
+fase | corpo | MET(d) | evento
+CONTAGEM | Terra | T+ 00:00:00
+    [trace] phase→ascent clock=0 met=0 | prim=earth e=0.9966 rp=-6360.0km ra=0.0km alt=0.0km v=0.46km/s
+SUBIDA | Terra | T+ 00:00:00
+   ... f50 SUBIDA | Terra | T+ 00:06:00 | apo=73.0 km peri=5.492 km
+    [trace] phase→coastApo clock=602 met=602 | prim=earth e=0.2411 rp=-2291.3km ra=300.7km alt=190.7km v=6.88km/s
+ARCO BALÍSTICO | Terra | T+ 00:10:20
+    [trace] phase→circ clock=924 met=924 | prim=earth e=0.2342 rp=-2205.9km ra=341.2km alt=340.6km v=6.74km/s
+    [trace] phase→orbit clock=1010 met=1010 | prim=earth e=0.0433 rp=339.1km ra=946.9km alt=339.8km v=7.87km/s
+    [trace] phase→tWait clock=1025 met=1025 | prim=earth e=0.0437 rp=338.8km ra=952.5km alt=339.2km v=7.87km/s
+    [trace] phase→tBurn clock=4685 met=4685 | prim=earth e=0.0469 rp=31.9km ra=661.9km alt=644.3km v=7.37km/s
+    [trace] phase→cruise clock=4814 met=4814 | prim=earth e=1.0165 rp=— ra=esc alt=716.5km v=10.65km/s
+CRUZEIRO INTERPLANETÁRIO | Terra | T+ 14:03:40
+    [trace] phase→capture clock=150620 met=150620 | prim=moon e=44.1820 rp=— ra=esc alt=43354.0km v=2.24km/s
+INSERÇÃO ORBITAL | Lua | T+ 1d 17:50:20
+   ... f100 INSERÇÃO ORBITAL | Lua | T+ 1d 17:50:54 | apo=escape peri=—
+   ... f150 INSERÇÃO ORBITAL | Lua | T+ 1d 17:51:44 | apo=escape peri=—
+   ... f200 INSERÇÃO ORBITAL | Lua | T+ 1d 17:52:34 | apo=79.493 km peri=39.558 km
+    [trace] phase→orbit clock=150759 met=150759 | prim=moon e=0.2355 rp=28839.0km ra=47680.9km alt=43384.3km v=0.31km/s
+EM ÓRBITA | Lua | T+ 1d 17:52:39
+
+toasts:
+  • Contagem regressiva: 3…
+  • IGNIÇÃO — decolagem!
+  • Apoastro em 300.0 km — motor cortado
+  • Órbita de Terra estabelecida ✓
+  • Aguardando janela para Lua — acelere o tempo
+  • Janela de transferência — ignição!
+  • Transferência para Lua — cruzeiro iniciado
+  • Entrando na SOI de Lua
+  • Inserção orbital em Lua
+  • Órbita de Lua estabelecida ✓ Periastro 28.839 km
+
+OK — em órbita da Lua — 205 frames, MET T+ 1d 17:52:39, alt 43.389 km, dist. alvo 43.389 km

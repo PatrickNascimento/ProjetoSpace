@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Exec(node)",
+      "Exec(curl)",
+      "Exec(DBG=1 node)"
+    ]
+  }
+}
