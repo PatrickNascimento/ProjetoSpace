@@ -162,6 +162,7 @@ function toast(msg, cls) {
 function setPhase(p) {
   if (globalThis.SIMTRACE) globalThis.SIMTRACE(`phase→${p} clock=${st.clock.toFixed(0)} met=${st.met.toFixed(0)}`);
   st.phase = p; $('phase').textContent = PHASE_PT[p] || p;
+  st._corrRem = 0; // correção pendente de outra fase não se aplica mais
   trajHit = null; // mudou de fase = estado mudou: previsão anterior não vale mais
   if (p === 'orbit') { st.wantAlign = false; st.aligning = false; }  // viagem cumprida — não deixar mira antiga disparar depois
 }
@@ -657,6 +658,7 @@ function physStep(h) {
     const dm = st.fMax * st.thrCmd / VE * h;
     st.fuel = Math.max(0, st.fuel - dm);
     st.mass -= dm;
+    if (st._corrRem > 0) st._corrRem = Math.max(0, st._corrRem - aT * h);
   }
   v.x += ax * h; v.z += az * h;
   p.x += v.x * h; p.z += v.z * h;
@@ -724,6 +726,65 @@ function interceptDv(tid) {
   _aimV.copy(st.pos).sub(_fut);
   _fut.addScaledVector(_perpV, (_perpV.dot(_aimV) >= 0 ? 1 : -1) * peri);
   return _fut.sub(st.pos).multiplyScalar(1 / tGo).sub(st.vel);
+}
+
+// correção de cruzeiro por propagação real: prevê a costa e anula o vetor de
+// erro da aproximação máxima ao alvo com Δv (Newton 2×2 por diferenças
+// finitas). Apontar reto ao alvo ignora a gravidade e falha em rota real —
+// e com combustível infinito queimava até reentrar na Terra
+function cruiseSolve(relR, relV, prim) {
+  const tb = BODIES[st.targetId];
+  if (isFinite(tb.soi) && st.pos.distanceTo(BP[st.targetId]) <= tb.soi * 0.85) return { dir: null, thr: 0 };   // SOI do alvo: AP assume a captura
+  const m0 = predictCoast(st.targetId, 0, 0);
+  if (m0.hit && m0.hit !== st.targetId) {
+    // a própria costa já mergulha num corpo — sobrevivência antes de
+    // rota: queima radial para fora dele até a previsão limpar. Exceto
+    // quando a órbita osculante está ligada e limpa — o preditor grosso
+    // perde energia ao longo de dias e "prevê" impactos falsos
+    const elP = orbElems(relR, relV, prim.mu);
+    const periOk = elP.bound && elP.rp > prim.r + (prim.rho0 ? 250e3 : 10e3);
+    if (!periOk) {
+      const dir = _up.copy(st.pos).sub(BP[m0.hit]).normalize().clone();
+      return { dir, thr: 1 };
+    }
+  }
+  const reach = isFinite(tb.soi) ? tb.soi * 0.7 : tb.r + (tb.landAlt || 100e3);
+  if (m0.d < reach) return { dir: null, thr: 0 };  // costa já penetra a SOI
+  // o solver Newtoniano custa 3-8 previsões completas — recalcular a cada
+  // trecho derrubava o desempenho. Reavalia a cada ~90 s de sim; entre
+  // avaliações mantém a correção em curso ou a costa
+  if (st.clock - (st._cruiseAt ?? -1e9) < 90) {
+    return st.thrCmd > 0 ? { dir: null, thr: st.thrCmd } : { dir: null, thr: 0 };
+  }
+  st._cruiseAt = st.clock;
+  const EPS = 1;
+  const mx = predictCoast(st.targetId, EPS, 0);
+  const mz = predictCoast(st.targetId, 0, EPS);
+  const j11 = (mx.mx - m0.mx) / EPS, j12 = (mz.mx - m0.mx) / EPS;
+  const j21 = (mx.mz - m0.mz) / EPS, j22 = (mz.mz - m0.mz) / EPS;
+  const det = j11 * j22 - j12 * j21;
+  let dvx, dvz;
+  if (Math.abs(det) > 1) {
+    dvx = (j12 * m0.mz - j22 * m0.mx) / det;
+    dvz = (j21 * m0.mx - j11 * m0.mz) / det;
+  } else {
+    const dv = interceptDv(st.targetId); dvx = dv.x; dvz = dv.z;
+  }
+  // segurança: a correção linearizada perto do perigeu pode pedir um Δv
+  // que mergulha no primário — simula a rota corrigida e reduz a
+  // magnitude até ela ficar limpa; se nada servir, espera a próxima
+  // avaliação mais longe do poço de gravidade
+  let sc = 1;
+  for (; sc > 0.03; sc *= 0.5) {
+    const pm2 = predictCoast(st.targetId, dvx * sc, dvz * sc);
+    if (!pm2.hit || pm2.hit === st.targetId) break;
+  }
+  if (sc <= 0.03) return { dir: null, thr: 0 };
+  dvx *= sc; dvz *= sc;
+  const dvMag = Math.hypot(dvx, dvz);
+  st._cruiseDv = { dvx, dvz, sc, det };
+  if (dvMag < 1.5) return { dir: null, thr: 0 };
+  return { dir: new THREE.Vector3(dvx / dvMag, 0, dvz / dvMag), thr: clamp(dvMag / 300, 0.05, 1), _dvMag: dvMag };
 }
 
 function autoCmd() {
@@ -856,65 +917,30 @@ function autoCmd() {
       return { dir: null, thr: 0 };
     }
     case 'cruise': {
-      // correção por propagação real: prevê a costa e anula o vetor de erro
-      // da aproximação máxima ao alvo com Δv (Newton 2×2 por diferenças
-      // finitas). Apontar reto ao alvo ignora a gravidade e falha em rota
-      // real — e com combustível infinito queimava até reentrar na Terra
       if (!st.ap || !st.targetId || st.targetId === st.primaryId || st.fuel <= 0) break;
-      const tb = BODIES[st.targetId];
-      if (isFinite(tb.soi) && st.pos.distanceTo(BP[st.targetId]) <= tb.soi * 0.85) return { dir: null, thr: 0 };   // SOI do alvo: AP assume a captura
-      const m0 = predictCoast(st.targetId, 0, 0);
-      if (m0.hit && m0.hit !== st.targetId) {
-        // a própria costa já mergulha num corpo — sobrevivência antes de
-        // rota: queima radial para fora dele até a previsão limpar. Exceto
-        // quando a órbita osculante está ligada e limpa — o preditor grosso
-        // perde energia ao longo de dias e "prevê" impactos falsos
-        const elP = orbElems(relR, relV, prim.mu);
-        const periOk = elP.bound && elP.rp > prim.r + (prim.rho0 ? 250e3 : 10e3);
-        if (!periOk) {
-          const dir = _up.copy(st.pos).sub(BP[m0.hit]).normalize().clone();
-          return { dir, thr: 1 };
+      return cruiseSolve(relR, relV, prim);
+    }
+    case 'tWait': {
+      // queima de correção em andamento: termina o Δv armado e volta a costar
+      if (st._corrRem > 0) return { dir: st._corrDir, thr: 1 };
+      // espera heliocêntrica com a janela de Hohmann longe: ficar parado pode
+      // levar anos de sim (órbita de escape quase ressonante com o alvo e a
+      // tripulação morre de fome de O₂). Em vez de queimar continuamente —
+      // o que colapsa o warp para ×200 — o solver é avaliado uma vez por
+      // dia-sim e cada correção vira uma única queima discreta
+      if (st.primaryId === 'sun' && st.ap && st.targetId && st.targetId !== st.primaryId && st.fuel > 0) {
+        const wt = windowTime();
+        if ((wt === null || wt > 20 * 86400) && st.clock - (st._tWaitEval ?? -1e9) >= 86400) {
+          st._tWaitEval = st.clock;
+          const c = cruiseSolve(relR, relV, prim);
+          if (c.dir && c.thr > 0) {
+            st._corrDir = c.dir; st._corrRem = c._dvMag || 30;
+            return c;
+          }
         }
       }
-      const reach = isFinite(tb.soi) ? tb.soi * 0.7 : tb.r + (tb.landAlt || 100e3);
-      if (m0.d < reach) return { dir: null, thr: 0 };  // costa já penetra a SOI
-      // o solver Newtoniano custa 3-8 previsões completas — recalcular a cada
-      // trecho derrubava o desempenho. Reavalia a cada ~90 s de sim; entre
-      // avaliações mantém a correção em curso ou a costa
-      if (st.clock - (st._cruiseAt ?? -1e9) < 90) {
-        return st.thrCmd > 0 ? { dir: null, thr: st.thrCmd } : { dir: null, thr: 0 };
-      }
-      st._cruiseAt = st.clock;
-      const EPS = 1;
-      const mx = predictCoast(st.targetId, EPS, 0);
-      const mz = predictCoast(st.targetId, 0, EPS);
-      const j11 = (mx.mx - m0.mx) / EPS, j12 = (mz.mx - m0.mx) / EPS;
-      const j21 = (mx.mz - m0.mz) / EPS, j22 = (mz.mz - m0.mz) / EPS;
-      const det = j11 * j22 - j12 * j21;
-      let dvx, dvz;
-      if (Math.abs(det) > 1) {
-        dvx = (j12 * m0.mz - j22 * m0.mx) / det;
-        dvz = (j21 * m0.mx - j11 * m0.mz) / det;
-      } else {
-        const dv = interceptDv(st.targetId); dvx = dv.x; dvz = dv.z;
-      }
-      // segurança: a correção linearizada perto do perigeu pode pedir um Δv
-      // que mergulha no primário — simula a rota corrigida e reduz a
-      // magnitude até ela ficar limpa; se nada servir, espera a próxima
-      // avaliação mais longe do poço de gravidade
-      let sc = 1;
-      for (; sc > 0.03; sc *= 0.5) {
-        const pm2 = predictCoast(st.targetId, dvx * sc, dvz * sc);
-        if (!pm2.hit || pm2.hit === st.targetId) break;
-      }
-      if (sc <= 0.03) return { dir: null, thr: 0 };
-      dvx *= sc; dvz *= sc;
-      const dvMag = Math.hypot(dvx, dvz);
-      st._cruiseDv = { dvx, dvz, sc, det };
-      if (dvMag < 1.5) return { dir: null, thr: 0 };
-      return { dir: new THREE.Vector3(dvx / dvMag, 0, dvz / dvMag), thr: clamp(dvMag / 300, 0.05, 1) };
+      return { dir: null, thr: 0 };
     }
-    case 'tWait': return { dir: null, thr: 0 };
     case 'tBurn': {
       const el = orbElems(relR, relV, prim.mu);
       const tgt = BODIES[st.targetId];

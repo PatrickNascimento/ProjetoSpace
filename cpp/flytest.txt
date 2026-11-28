@@ -1,0 +1,24 @@
+  phase→count clock=0
+  toast: Contagem regressiva: 3…
+... real=2s clock=0 met=0.00d ph=count prim=earth alt=0km v=465 e=0.9966 rp=-6360 ra=0 tgt=moon dTgt=380400km thr=0.00 fuel=500000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
+  phase→ascent clock=0
+  toast: IGNIÇÃO — decolagem!
+... real=4s clock=203 met=0.00d ph=ascent prim=earth alt=22km v=2128 e=0.9280 rp=-6132 ra=24 tgt=moon dTgt=380155km thr=1.00 fuel=500000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
+... real=6s clock=613 met=0.01d ph=ascent prim=earth alt=189km v=6709 e=0.2763 rp=-2601 ra=278 tgt=moon dTgt=378571km thr=1.00 fuel=500000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
+  phase→coastApo clock=620
+  toast: Apoastro em 300.0 km — motor cortado
+  phase→circ clock=918
+  phase→orbit clock=1010
+  toast: Órbita de Terra estabelecida ✓
+  phase→tWait clock=1025
+  toast: Aguardando janela para Lua — acelere o tempo
+  phase→tBurn clock=4730
+  toast: Janela de transferência — ignição!
+  phase→cruise clock=4856
+  toast: Transferência para Lua — cruzeiro iniciado
+  toast: Entrando na SOI de Lua
+  phase→capture clock=125620
+  toast: Inserção orbital em Lua
+  phase→orbit clock=153331
+  toast: Órbita de Lua estabelecida ✓ Periastro 59.6 km
+OK real=7s clock=159084 met=1.84d ph=orbit prim=moon alt=54026km v=101 e=0.9449 rp=-107 ra=55833 tgt=moon dTgt=54026km thr=0.00 fuel=500000 warp=500000 ap=1 wt=-0.0d pN=83 pB=62463km cdv=619.7 cwhy=3 pm=-1km@0.0d

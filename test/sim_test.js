@@ -211,6 +211,8 @@ if (process.env.CAPDBG) {
   console.log('estado injetado: prim=mars phase=capture capId=mars');
 } else {
   els['launch'].click();
+  // destino ≠ Lua: mesmo gesto do jogador — troca o <select> logo após lançar
+  if (DEST !== 'moon') (els['dest']._listeners.change || []).forEach(f => f({ target: els['dest'] }));
 }
 
 let lastSample = -1e9;
