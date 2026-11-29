@@ -290,11 +290,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_drag = !g_uiDrag;
         SetCapture(hwnd); return 0;
     case WM_LBUTTONUP: {
-        const bool wasUi = g_uiDrag;
         g_drag = false; g_uiDrag = false; ReleaseCapture();
         uiMouseUp();
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        if (!wasUi && abs(x - g_dx0) < 6 && abs(y - g_dy0) < 6) uiClick((float)x, (float)y);
+        // clique = mousedown + mouseup com pouco deslocamento — mesmo quando o
+        // mousedown foi capturado pela UI (painel DOBRA engole o arraste p/ a
+        // câmera, mas os botões dele precisam receber o clique)
+        if (abs(x - g_dx0) < 6 && abs(y - g_dy0) < 6) uiClick((float)x, (float)y);
         return 0;
     }
     case WM_MOUSEMOVE:
@@ -315,6 +317,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_MOUSEWHEEL:
         if (uiSplash || uiPause) return 0;
+        if (uiWheel(GET_WHEEL_DELTA_WPARAM(wp))) return 0;   // scroll da lista de destinos
         st.autoCam = false;                    // como no JS — usuário assume o zoom
         camDist *= (GET_WHEEL_DELTA_WPARAM(wp) > 0) ? 0.85 : 1.18;
         return 0;
@@ -555,7 +558,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     st.ap = true;
     camDist = 200;
     const double yaw0 = camYaw, pitch0 = camPitch;
-    if (getenv("SPACE_AUTOSHOT") || getenv("SPACE_FLYTEST") || getenv("SPACE_BODYSHOT")) uiSplash = false;   // debug vai direto ao jogo
+    if (getenv("SPACE_AUTOSHOT") || getenv("SPACE_FLYTEST") || getenv("SPACE_BODYSHOT") || getenv("SPACE_WARPSHOT") || getenv("SPACE_MENUSHOT")) uiSplash = false;   // debug vai direto ao jogo
 
     LARGE_INTEGER freq, prev, now;
     QueryPerformanceFrequency(&freq);
@@ -599,7 +602,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
             sasUpdate();
             // previsão de trajetória na cadência do JS (espaça conforme o warp)
             trajAcc -= dt;
-            if (trajAcc <= 0 && st.phase != "pre") {
+            if (trajAcc <= 0 && st.phase != "pre" && st.warpV < 0.5) {
                 updateTraj();
                 trajAcc = st.warp > 5000 ? 2.0 : (st.warp > 100 ? 1.0 : 0.5);
             }
@@ -639,6 +642,57 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
                 if (strstr(bodyShot, "norb")) gfxShowOrbits = false;
             }
             if (fn2 == 150) { gfxScreenshot("shot_body.png"); PostQuitMessage(0); }
+        }
+        // debug visual: SPACE_WARPSHOT=<dest>[,v=N][,eng] — painel de dobra (+bolha)
+        if (getenv("SPACE_WARPSHOT")) {
+            static int fn4 = 0; fn4++;
+            if (fn4 == 2) {
+                const char* ws = getenv("SPACE_WARPSHOT");
+                st.warpDestId = atoi(ws);
+                st.selIsWarp = WARP_DESTS[st.warpDestId].bodyId < 0;
+                const char* vv = strstr(ws, "v=");
+                if (vv) st.warpVTarget = atof(vv + 2);
+                const char* dc = strstr(ws, "d=");
+                if (dc) camDist = atof(dc + 2);
+                if (strstr(ws, "cp")) st.cockpit = true;
+                st.phase = "cruise";                  // o engate exige voo
+                if (strstr(ws, "orb")) {              // nave em órbita baixa da Terra
+                    const Body& e = BODIES[3];
+                    ephem(st.clock);
+                    st.pos.copy(BP[3]).addScaled(Vec3(1, 0, 0), e.r + 300e3);
+                    st.vel.copy(BV[3]).add(Vec3(0, 0, sqrt(e.mu / (e.r + 300e3))));
+                    st.primaryId = 3; st.ap = false; st.sas = false;
+                }
+                uiWarp = true;
+                if (strstr(ws, "eng")) {
+                    st.warpOn = true;
+                    st.warpV = st.warpVTarget * 0.85; // bypass da rampa p/ a captura
+                    st.warpDist0 = warpRemainingM();
+                }
+                if (strstr(ws, "fast")) setWarpIdx(10);   // ×500k p/ testar chegada
+            }
+            if (strstr(getenv("SPACE_WARPSHOT"), "esc") && fn4 == 40) uiPause = true;
+            if (strstr(getenv("SPACE_WARPSHOT"), "nopan") && fn4 == 100) uiWarp = false;
+            {   // clk=x,y — clique sintético p/ testar botões do painel
+                const char* cl = strstr(getenv("SPACE_WARPSHOT"), "clk=");
+                if (cl && fn4 == 60) {
+                    float cx2 = 0, cy2 = 0;
+                    if (sscanf(cl + 4, "%f,%f", &cx2, &cy2) == 2) uiClick(cx2, cy2);
+                }
+            }
+            if (fn4 == 180) { gfxScreenshot("shot_warp.png"); PostQuitMessage(0); }
+        }
+        // debug visual: SPACE_MENUSHOT=<selIdx> — captura a página inicial
+        // (menu pré-lançamento); selIdx <0 seleciona um farol de dobra
+        if (getenv("SPACE_MENUSHOT")) {
+            static int fn5 = 0; fn5++;
+            if (fn5 == 2) {
+                const int si = atoi(getenv("SPACE_MENUSHOT"));
+                if (si < 0) { st.warpDestId = -si; st.selIsWarp = WARP_DESTS[st.warpDestId].bodyId < 0; st.destSel = -1; }
+                else if (si > 0) { st.destSel = si; st.targetId = si; st.selIsWarp = false;
+                    for (int k = 0; k < N_WARP_DESTS; k++) if (WARP_DESTS[k].bodyId == si) st.warpDestId = k; }
+            }
+            if (fn5 == 140) { gfxScreenshot("shot_menu.png"); PostQuitMessage(0); }
         }
         // debug visual: SPACE_ESC abre o menu do ESC sobre a abertura e captura
         if (getenv("SPACE_ESC")) {

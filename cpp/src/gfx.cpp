@@ -12,6 +12,8 @@
 #include "sim.h"
 #include "gfx.h"
 
+extern bool uiWarp;   // painel DOBRA aberto (ui.cpp) — mostra a linha de rota
+
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -49,7 +51,9 @@ static ID3D11Buffer* vbufQuad; static int nQuad;
 static ID3D11Buffer* vbufTeth;
 static ID3D11Buffer* vbufPart;                              // quads de exaustão
 static ID3D11Buffer* vbufFlow;                              // pontos fluindo na trajetória
-static constexpr int TETH_N = 20, PMAX = 900, FLOW_N = 96;
+static ID3D11Buffer* vbufStreak;                            // linhas de estrelas em dobra
+static ID3D11Buffer* vbufGal;                               // partículas do disco da Via Láctea
+static constexpr int TETH_N = 20, PMAX = 900, FLOW_N = 96, STREAK_N = 56, GAL_N = 1000;
 static ID3D11RasterizerState* rsNoCull;
 static ID3D11DepthStencilState* dsState, * dsNoWrite;
 static ID3D11BlendState* blendA, * blendAdd;
@@ -878,6 +882,8 @@ bool gfxInit(HWND hwnd, int w, int h) {
     vbufTeth = mkBuf(nullptr, (TETH_N + 1) * sizeof(VSIn), D3D11_BIND_VERTEX_BUFFER, true);
     vbufPart = mkBuf(nullptr, PMAX * 6 * sizeof(VSIn), D3D11_BIND_VERTEX_BUFFER, true);
     vbufFlow = mkBuf(nullptr, FLOW_N * 6 * sizeof(VSIn), D3D11_BIND_VERTEX_BUFFER, true);
+    vbufGal = mkBuf(nullptr, GAL_N * 6 * sizeof(VSIn), D3D11_BIND_VERTEX_BUFFER, true);
+    vbufStreak = mkBuf(nullptr, STREAK_N * 2 * sizeof(VSIn), D3D11_BIND_VERTEX_BUFFER, true);
     cbuf = mkBuf(nullptr, 176, D3D11_BIND_CONSTANT_BUFFER, true);
     D3D11_RASTERIZER_DESC rd = {};
     rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE;
@@ -1058,7 +1064,7 @@ void gfxFrame(double dt) {
             ftx = px_ + (cx_ - px_) * 0.45; ftz = pz_ + (cz_ - pz_) * 0.45;
         }
         camPitch = std::max(-1.55, std::min(1.55, camPitch));
-        camDist = std::max(0.02, std::min(3e8, camDist));   // faixa do JS
+        camDist = std::max(0.02, std::min(3e17, camDist));   // zoom-out p/ ver faróis e o disco da Via Láctea
         if (!g_camInit) { g_camInit = true; g_camTgt[0] = ftx; g_camTgt[2] = ftz; }
         const double k = 1 - exp(-dt * 4);
         g_camTgt[0] += (ftx - g_camTgt[0]) * k;
@@ -1082,6 +1088,7 @@ void gfxFrame(double dt) {
     else if (st.sas || st.burnMode == "free") dir = st.freeDir;
     else if (relV.lenSq() > 1) dir = relV.normed();
     else dir = Vec3(relR.x, relR.y, relR.z).normed();
+    if (st.warpV > 0.01) dir = st.warpDir;   // em dobra o nariz segue o rumo da bolha
     const float dl = sqrtf((float)(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)) + 1e-9f;
     float dx = (float)(dir.x / dl), dy = (float)(dir.y / dl), dz = (float)(dir.z / dl);
     if (fabsf(dy) > 0.95f) { dy = 0.95f * (dy < 0 ? -1 : 1); const float hl = sqrtf(dx * dx + dz * dz) + 1e-9f; dx *= sqrtf(1 - dy * dy) / hl; dz *= sqrtf(1 - dy * dy) / hl; }
@@ -1244,6 +1251,125 @@ void gfxFrame(double dt) {
         }
     }
 
+    // faróis de dobra — destinos fora do sistema solar (esfera emissiva + halo
+    // aditivo). Mínimo angular como os corpos: de longe viram um ponto de luz.
+    for (int i = 0; i < N_WARP_DESTS; i++) {
+        const WarpDest& d = WARP_DESTS[i];
+        if (d.bodyId >= 0) continue;
+        const float px = RX(std::cos(d.ang) * d.dist * SC), pz = RZ(std::sin(d.ang) * d.dist * SC);
+        const float distC = std::max(1.f, std::sqrt(px * px + pz * pz));
+        const float rDraw = std::max((float)(d.rVis * SC), distC * 0.009f);
+        const float tr = ((d.color >> 16) & 255) / 255.f, tg = ((d.color >> 8) & 255) / 255.f, tb = (d.color & 255) / 255.f;
+        const Mat w = matMul(matScale(rDraw), matTrans(px, 0, pz));
+        drawIdx(vbufSphere, ibufSphere, nSphereIdx, w, vp, psFlat, tr, tg, tb, 1);
+        Mat q = matIdent();
+        const float gs = rDraw * 6.f;
+        q.m[0] = rvx * gs; q.m[4] = uvx * gs;
+        q.m[1] = 0;        q.m[5] = uvy * gs;
+        q.m[2] = rvz * gs; q.m[6] = uvz * gs;
+        q.m[12] = px; q.m[14] = pz;
+        ctx->OMSetDepthStencilState(dsNoWrite, 0);
+        ctx->OMSetBlendState(blendAdd, bf, ~0u);
+        draw(vbufQuad, nQuad, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, q, vp, psTexFlat, tr, tg, tb, 0.75f, srvGlow);
+        ctx->OMSetBlendState(blendA, bf, ~0u);
+        ctx->OMSetDepthStencilState(dsState, 0);
+    }
+
+    // anéis de referência — órbita heliocêntrica de Plutão e círculo de
+    // aproximação ao redor de cada farol (aparecem conforme o zoom se aproxima,
+    // como as órbitas dos planetas); respeitam o toggle LINHAS ORBITAIS
+    if (gfxShowOrbits) {
+        for (int i = 0; i < N_WARP_DESTS; i++) {
+            const WarpDest& d = WARP_DESTS[i];
+            if (d.bodyId >= 0) continue;
+            const float tr = ((d.color >> 16) & 255) / 255.f, tg = ((d.color >> 8) & 255) / 255.f, tb = (d.color & 255) / 255.f;
+            if (d.mu < 1e18) {   // Plutão: órbita ao redor do Sol como os planetas
+                const Mat wo = matScale((float)(d.dist * SC));
+                draw(vbufOrbit[0], nOrbit, D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP, wo, vp, psDash,
+                     0.3f + tr * 0.7f, 0.3f + tg * 0.7f, 0.3f + tb * 0.7f, 0.5f);
+            }
+            // círculo de aproximação ao redor do farol (~0,03 al ou 20× o raio)
+            const float bx = RX(std::cos(d.ang) * d.dist * SC), bz = RZ(std::sin(d.ang) * d.dist * SC);
+            const Mat wc = matMul(matScale((float)(std::max(d.rVis * 20.0, 3e11) * SC)), matTrans(bx, 0, bz));
+            draw(vbufOrbit[0], nOrbit, D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP, wc, vp, psDash,
+                 0.25f + tr * 0.7f, 0.25f + tg * 0.7f, 0.25f + tb * 0.7f, 0.3f);
+        }
+        // Via Láctea — a ~26,7 mil al o centro galáctico é o farol WARP_DESTS[8];
+        // em zoom interestelar desenhamos o disco como micro-partículas finas
+        // (mais densas ao centro, como a galáxia vista de cima), um anel de
+        // partículas marcando o limite do disco (~55 mil al) e a órbita do Sol
+        // em linha tracejada — a mesma linguagem das órbitas planetárias
+        const WarpDest& gc = WARP_DESTS[8];                     // "centro"
+        const double gx0 = std::cos(gc.ang) * gc.dist * SC, gz0 = std::sin(gc.ang) * gc.dist * SC;
+        draw(vbufOrbit[0], nOrbit, D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP,
+             matMul(matScale((float)(gc.dist * SC)), matTrans(RX(gx0), 0, RZ(gz0))), vp, psDash,
+             0.6f, 0.68f, 0.8f, 0.30f);
+        if (camDist > 4e14) {   // o disco só entra no quadro a partir de ~40 al de vista
+            const double RG = 5.5e4 * LY_M * SC;               // raio do disco
+            const float gs0 = (float)camDist * 0.004f;
+            D3D11_MAPPED_SUBRESOURCE ms;
+            ctx->Map(vbufGal, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms);
+            VSIn* gd = (VSIn*)ms.pData;
+            int ng = 0;
+            const int NDISC = 720, NEDGE = GAL_N - NDISC;      // disco + anel de limite
+            for (int i = 0; i < GAL_N; i++) {
+                const bool edge = i >= NDISC;
+                const float h = i * 0.61803398875f - floorf(i * 0.61803398875f);  // hash fixo, sem cintilar
+                const double a = edge ? (i - NDISC) * (6.2831853 / NEDGE) : i * 2.39996323;
+                const double r = RG * (edge ? 0.985 + 0.03 * h : pow((double)i / NDISC, 1.7));
+                const float s = gs0 * (edge ? 1.6f : 0.5f + 0.9f * h);
+                const float tm = edge ? 1.f : 0.5f + 0.5f * h;
+                const float cr = (0.62f + 0.30f * h) * tm, cg = (0.66f + 0.25f * h) * tm, cb = (0.82f + 0.18f * h) * tm;
+                const float fx = RX(gx0 + std::cos(a) * r), fz = RZ(gz0 + std::sin(a) * r);
+                const float qrx = rvx * s, qrz = rvz * s, qux = uvx * s, quy = uvy * s, quz = uvz * s;
+                gd[ng++] = { fx - qrx - qux, -quy, fz - qrz - quz, 0,1,0, cr,cg,cb, 0,1 };
+                gd[ng++] = { fx + qrx - qux, -quy, fz + qrz - quz, 0,1,0, cr,cg,cb, 1,1 };
+                gd[ng++] = { fx - qrx + qux, +quy, fz - qrz + quz, 0,1,0, cr,cg,cb, 0,0 };
+                gd[ng++] = { fx + qrx - qux, -quy, fz + qrz - quz, 0,1,0, cr,cg,cb, 1,1 };
+                gd[ng++] = { fx - qrx + qux, +quy, fz - qrz + quz, 0,1,0, cr,cg,cb, 0,0 };
+                gd[ng++] = { fx + qrx + qux, +quy, fz + qrz + quz, 0,1,0, cr,cg,cb, 1,0 };
+            }
+            ctx->Unmap(vbufGal, 0);
+            ctx->OMSetBlendState(blendAdd, bf, ~0u);
+            ctx->OMSetDepthStencilState(dsNoWrite, 0);
+            draw(vbufGal, ng, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, matIdent(), vp,
+                 psFlow, 1, 1, 1, 0.85f, srvDot);
+            ctx->OMSetDepthStencilState(dsState, 0);
+            ctx->OMSetBlendState(blendA, bf, ~0u);
+        }
+    }
+
+    // rota de dobra — linha tracejada nave→destino enquanto o painel está
+    // aberto ou a bolha ativa: "traçar rota" para o alvo marcado (farol ou
+    // corpo com rota de dobra — alvos sem rota não ganham linha)
+    const bool wRouteLn = (st.selIsWarp && warpDest().bodyId < 0)
+        || (st.targetId >= 0 && warpDest().bodyId == st.targetId);
+    if (wRouteLn && (uiWarp || st.warpV > 0.01) && st.phase != "pre" && st.phase != "count") {
+        const Vec3 dp = warpDestPos();
+        const float ax = spx, az = spz;
+        const float bx2 = RX(dp.x * SC), bz2 = RZ(dp.z * SC);
+        const float lx = bx2 - ax, lz = bz2 - az;
+        const float ll = sqrtf(lx * lx + lz * lz) + 1e-6f;
+        // traços escalam com o zoom (visíveis a qualquer camDist) e começam
+        // no nariz — a rota "sai" da nave de forma legível
+        const float dash = std::max(ll * 0.018f, (float)camDist * 0.02f);
+        const float per = dash + std::max(ll * 0.016f, (float)camDist * 0.012f);
+        const float ux = lx / ll, uz = lz / ll;
+        const float pulse = 0.55f + 0.25f * sinf((float)(st.clock * 3.0));
+        D3D11_MAPPED_SUBRESOURCE ms;
+        ctx->Map(vbufTraj, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms);
+        VSIn* dst = (VSIn*)ms.pData;
+        int nv = 0;
+        for (float s = 0; s + dash < ll && nv < 590; s += per) {
+            dst[nv++] = { ax + ux * s, 0, az + uz * s, 0,1,0, 1,1,1, 0,0 };
+            dst[nv++] = { ax + ux * (s + dash), 0, az + uz * (s + dash), 0,1,0, 1,1,1, 0,0 };
+        }
+        ctx->Unmap(vbufTraj, 0);
+        if (nv)
+            draw(vbufTraj, nv, D3D11_PRIMITIVE_TOPOLOGY_LINELIST, matIdent(), vp, psFlat,
+                 0.55f, 0.85f, 1.f, 0.35f + 0.2f * pulse);
+    }
+
     // transparentes: sem escrita de depth
     ctx->OMSetDepthStencilState(dsNoWrite, 0);
 
@@ -1333,6 +1459,89 @@ void gfxFrame(double dt) {
         ctx->OMSetBlendState(blendA, bf, ~0u);
     }
 
+    // dobra de Alcubierre — casca da bolha (fresnel), tintas de contração
+    // (à frente, âmbar) e expansão (atrás, azul) + rastros de estrelas
+    if (st.warpV > 0.01) {
+        const float wv = (float)st.warpV;
+        const float inten = std::min(1.f, wv);
+        const float bubR = shipScale * 3.4f;
+        const float wdx = (float)st.warpDir.x, wdy = (float)st.warpDir.y, wdz = (float)st.warpDir.z;
+
+        ctx->OMSetDepthStencilState(dsNoWrite, 0);
+        ctx->OMSetBlendState(blendAdd, bf, ~0u);
+        if (!st.cockpit) {
+            // casca esferoidal — fresnel ciano com pulso suave
+            const float puls = 1.f + sinf((float)(st.clock * 4.0)) * 0.02f;
+            const Mat wB = matMul(matScale(bubR * puls), matTrans(spx, 0, spz));
+            drawIdx(vbufSphere, ibufSphere, nSphereIdx, wB, vp, psAtmo,
+                    0.35f, 0.7f, 1.f, 0.22f + 0.3f * inten);
+            // halo de contração (+dir, âmbar) e de expansão (−dir, azul)
+            for (int s = -1; s <= 1; s += 2) {
+                Mat q = matIdent();
+                const float gs = bubR * 1.1f;
+                q.m[0] = rvx * gs; q.m[4] = uvx * gs;
+                q.m[1] = 0;        q.m[5] = uvy * gs;
+                q.m[2] = rvz * gs; q.m[6] = uvz * gs;
+                q.m[12] = spx + wdx * bubR * 0.95f * s;
+                q.m[13] = wdy * bubR * 0.95f * s;
+                q.m[14] = spz + wdz * bubR * 0.95f * s;
+                if (s > 0) draw(vbufQuad, nQuad, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, q, vp, psTexFlat,
+                                1.f, 0.5f, 0.28f, 0.38f * inten, srvGlow);
+                else       draw(vbufQuad, nQuad, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, q, vp, psTexFlat,
+                                0.32f, 0.58f, 1.f, 0.38f * inten, srvGlow);
+            }
+        }
+
+        // rastros de estrelas — pontos num disco ao redor da nave escorrem de
+        // +dir para −dir (aparente); cauda alonga com v. Visível até na cabine.
+        if (st.warpV > 0.3) {
+            static float soff[STREAK_N][3];
+            static bool sinit = false;
+            if (!sinit) {
+                sinit = true;
+                for (int i = 0; i < STREAK_N; i++) {
+                    soff[i][0] = frand() * 2 - 1;
+                    soff[i][1] = frand() * 2 - 1;
+                    soff[i][2] = frand();
+                }
+            }
+            // eixos ⊥ ao rumo p/ distribuir os pontos no disco
+            float ux = -wdz, uy = 0, uz = wdx;
+            float ul = sqrtf(ux * ux + uy * uy + uz * uz);
+            if (ul < 1e-4f) { ux = 0; uy = 0; uz = 1; ul = 1; }
+            ux /= ul; uy /= ul; uz /= ul;
+            const float vux = wdy * uz - wdz * uy, vuy = wdz * ux - wdx * uz, vuz = wdx * uy - wdy * ux;
+            // efeito local à bolha: capar o domínio — em zoom interestelar os
+            // rastros não devem cobrir a tela (e a linha de rota fica legível)
+            const float range = std::max(bubR * 6.f, std::min((float)camDist * 0.55f, 400.f)) + 1e-6f;
+            // avanço visual capado: v real atravessaria o domínio num quadro
+            const float vStep = std::min((float)(st.warpV * C_LIGHT * SC * dt), range * 0.35f);
+            const float sLen = range * 0.22f * std::min(1.f, wv * 0.4f);
+            D3D11_MAPPED_SUBRESOURCE ms;
+            ctx->Map(vbufStreak, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms);
+            VSIn* sd = (VSIn*)ms.pData;
+            int ns = 0;
+            for (int i = 0; i < STREAK_N; i++) {
+                float& s = soff[i][2];
+                s += vStep / range;
+                if (s >= 1.f) { s -= 1.f; soff[i][0] = frand() * 2 - 1; soff[i][1] = frand() * 2 - 1; }
+                const float px2 = soff[i][0], py2 = soff[i][1];
+                const float ox = (ux * px2 + vux * py2) * range * 0.8f + wdx * (0.5f - s) * range;
+                const float oy = (uy * px2 + vuy * py2) * range * 0.8f + wdy * (0.5f - s) * range;
+                const float oz = (uz * px2 + vuz * py2) * range * 0.8f + wdz * (0.5f - s) * range;
+                const float fade = sinf(3.14159f * std::min(1.f, std::max(0.f, s)));
+                const float c0 = 0.75f + 0.25f * fade;
+                sd[ns++] = { spx + ox, oy, spz + oz, 0,1,0, c0, c0 * 0.9f + 0.1f, c0 * 0.8f + 0.2f, 0,0 };
+                sd[ns++] = { spx + ox + wdx * sLen, oy + wdy * sLen, spz + oz + wdz * sLen, 0,1,0,
+                             c0 * 0.12f, c0 * 0.15f, c0 * 0.2f, 0,0 };
+            }
+            ctx->Unmap(vbufStreak, 0);
+            draw(vbufStreak, ns, D3D11_PRIMITIVE_TOPOLOGY_LINELIST, matIdent(), vp, psFlat, 1, 1, 1, 0.85f);
+        }
+        ctx->OMSetBlendState(blendA, bf, ~0u);
+        ctx->OMSetDepthStencilState(dsState, 0);
+    }
+
     // EVA — astronauta à deriva + cordão umbilical
     if (g_astroVis) {
         draw(vbufAstro, nAstro, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, astroW, vp, psLit);
@@ -1408,7 +1617,8 @@ void gfxFrame(double dt) {
     // do JS: dash/gap em unidades de cena escalando com o zoom, offset animado
     // na direção do voo, ciano (ou vermelho se a previsão termina em impacto)
     if (trajN > 1) {
-        const float rx = RX(BP[st.primaryId].x * SC), rz = RZ(BP[st.primaryId].z * SC);
+        const Vec3 pref = primPosEff();          // farol vira o referencial local
+        const float rx = RX(pref.x * SC), rz = RZ(pref.z * SC);
         const float dash = st.cockpit ? 0.04f : (float)camDist * 0.055f;
         const float gap = st.cockpit ? 0.20f : (float)camDist * 0.035f;
         const float per = dash + gap;

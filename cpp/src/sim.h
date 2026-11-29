@@ -78,6 +78,7 @@ struct Plan { std::string type; };   // 'direct' | 'parent' | 'escape'
 struct TrajHit {
     bool on = false;
     int id = -1;
+    int bcn = -1;             // >=0 → impacto previsto é num farol de WARP_DESTS
     double t = 0, tAbs = 0, rx = 0, rz = 0;
 };
 
@@ -96,6 +97,7 @@ struct St {
     int targetId = 9;             // moon
     int capId = -1;
     int primaryId = 3, homeId = 3; // earth
+    int primBcn = -1;             // >=0 → farol de WARP_DESTS é o primário local
     int crew = 3;
     double o2 = 0, o2Max = 1, health = 100;
     double warp = 1;
@@ -128,12 +130,70 @@ struct St {
     bool chimeReq = false;
     // destino selecionado no menu (espelho do <select>)
     int destSel = 9;
+    // true → o alvo marcado é um farol de dobra (warpDestId em WARP_DESTS);
+    // false → o alvo marcado é um corpo (destSel/targetId em BODIES)
+    bool selIsWarp = false;
     // fim de missão (UI lê)
     std::string ovTitle, ovMsg, ovCls;
     // botões contextuais (UI lê)
     bool uiLand = false, uiEva = false, uiDep = false, uiTravel = false, uiFix = false, uiRetrace = false, uiCap = false;
+    // ---------- dobra de Alcubierre (viagens distantes) ----------
+    bool   warpOn = false;        // bolha engajada
+    double warpV = 0;             // v atual da bolha (fração de c)
+    double warpVTarget = 10;      // v alvo escolhido no painel
+    int    warpDestId = 0;        // índice em WARP_DESTS (0=Lua — igual ao alvo inicial)
+    double warpDistM = 0;         // deslocamento acumulado em dobra (m)
+    double warpDist0 = 0;         // distância ao destino no engate (progresso)
+    double warpT = 0;             // relógio da viagem (s de simulação; τ = t)
+    double exoticKg = 0;          // energia exótica, equivalente em massa (kg)
+    double warpR = 200;           // raio da bolha (m)
+    double warpShellM = 20;       // espessura da parede (m) — σ = 4/shell
+    bool   warpArrived = false;
+    double _exKey = -1;           // cache da energia exótica
+    Vec3   warpDir{ 0,0,1 };      // rumo corrente da bolha
 };
 extern St st;
+
+// ---------- destinos de dobra ----------
+// Faróis fixos heliocêntricos para alvos fora do sistema (Plutão + estrelas);
+// Lua e Marte apontam para os corpos reais de BODIES.
+struct WarpDest {
+    const char* id, * nome, * note;
+    int      bodyId;    // >=0 → corpo real; -1 → farol fixo
+    double   dist;      // distância heliocêntrica do farol (m)
+    double   ang;       // direção eclíptica do farol (rad)
+    double   rVis;      // raio visual/físico (m) — esfera emissiva p/ estrelas
+    double   mu;        // parâmetro gravitacional GM (m³/s²) — faróis puxam de verdade
+    unsigned color;
+};
+extern WarpDest WARP_DESTS[];
+extern const int N_WARP_DESTS;
+extern const double C_LIGHT, LY_M;
+
+// física da bolha — port direto de DobraEspacial/js/physics.js
+double alcF(double r, double R, double sigma);
+double alcFDr(double r, double R, double sigma);
+double alcTheta(double xs, double r, double vFrac, double R, double sigma);
+double alcRhoE(double xs, double rho, double vFrac, double R, double sigma);
+double alcExoticKg(double R, double sigma, double vFrac);
+double warpFactor(double vFrac);
+
+const WarpDest& warpDest();
+Vec3 warpDestPos();                // posição heliocêntrica atual do destino
+Vec3 warpDestPosI(int i);          // posição heliocêntrica do farol i (corpo ou fixo)
+double warpDestSOI(const WarpDest& d);  // SOI estimada do farol (m)
+int  findBeaconPrim();             // índice do farol que domina a gravidade local (-1)
+double warpRemainingM();
+void warpEngage();
+void warpDisengage();
+void updateWarp(double sim, double dtReal);
+
+// primário efetivo: farol de dobra quando st.primBcn >= 0, senão BODIES[primaryId]
+const Body& primBody();            // corpo real ou Body sintetizado do farol
+Vec3 primPosEff();                 // posição heliocêntrica do primário efetivo
+Vec3 primVelEff();                 // velocidade do primário efetivo (0 p/ faróis)
+void relToPrim(Vec3& r, Vec3& v);  // posição/velocidade relativas ao primário efetivo
+double primZone(const WarpDest& d); // raio da zona de influência do farol (≤30 UA)
 
 // trajetória prevista (compartilhada com o render)
 extern float trajPos[TRAJ_N * 3];

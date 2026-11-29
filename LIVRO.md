@@ -3,6 +3,11 @@
 *Documentação completa do simulador orbital do Sistema Solar: arquitetura,
 física, matemática e cada decisão de engenharia por trás do código.*
 
+**Parte I** — o simulador orbital em JavaScript (física, missões, render).
+**Parte II** — o port para C++/Direct3D 11 e o motor de dobra de
+Alcubierre: a física da bolha, o catálogo de destinos interestelares e a
+engenharia de como uma nave viaja 4 anos-luz e volta a orbitar uma estrela.
+
 ---
 
 ## Sumário
@@ -25,6 +30,21 @@ física, matemática e cada decisão de engenharia por trás do código.*
 16. Tabelas de dados dos corpos
 17. Guia de voo — missões passo a passo
 18. Limitações conhecidas e simplificações honestas
+
+**PARTE II — O port C++/DirectX e o motor de dobra**
+
+19. O port para C++/Direct3D 11 — por que e como
+20. A métrica de Alcubierre — a física da bolha de dobra
+21. O catálogo de destinos — corpos reais e faróis
+22. Os faróis como corpos de verdade — gravidade, captura e órbita
+23. A caça ao bug da estilingue fantasma — estudo de caso
+24. Os efeitos visuais da dobra — bolha, túnel e estrelas
+25. A Via Láctea em escala — disco de partículas e círculos de aproximação
+26. Velocidade efetiva ao alvo — "a velocidade real sem dobra"
+27. O modelo unificado de alvo — seleção, marcadores e rotas
+28. Fluxo de partículas na trajetória — ondas por comprimento de arco
+29. Ferramentas de depuração — ganchos de captura e testes
+30. Limitações honestas da Parte II
 
 ---
 
@@ -757,4 +777,529 @@ consumo de O₂, e a matemática da queima suicida.
 
 ---
 
-*Fim do livro. Que suas órbitas sejam estáveis e seus pousos, <8 m/s.*
+# PARTE II — O port C++/DirectX e o motor de dobra
+
+## Capítulo 19 — O port para C++/Direct3D 11
+
+### 19.1 Por que portar
+
+A versão JavaScript provou o conceito — física real, missão completa,
+piloto automático. Mas o navegador limita: alocação por quadro, GC,
+single-thread e a distância entre o código e a GPU. O port para **C++ nativo
+com Direct3D 11** buscou três coisas: desempenho de sobra para milhares de
+partículas e previsão de trajetória por frame, um binário único sem
+dependências (`space.exe`), e a mesma fidelidade física — **o modelo
+matemático é portado linha a linha**, não reescrito.
+
+### 19.2 Arquitetura do `cpp/`
+
+```
+cpp/
+├── build.bat     compila os dois binários (MSVC, sem dependências)
+├── src/
+│   ├── sim.h     estado global St, Body, WarpDest, constantes, API
+│   ├── sim.cpp   TODA a física: efemérides, N-corpos, AP, dobra   (~1550 linhas)
+│   ├── gfx.h/.cpp renderizador D3D11: corpos, partículas, linhas, câmera
+│   ├── ui.h/.cpp  HUD e painéis em Direct2D por cima da cena       (~2200 linhas)
+│   ├── main.cpp   janela Win32, loop, entrada, ganchos de debug
+│   └── simtest.cpp harness console: voa Terra→Lua sem janela e valida
+```
+
+As regras do projeto: `sim.cpp` não sabe que existe tela — recebe
+`dtSim` e devolve estado. `gfx.cpp` e `ui.cpp` só leem `st` e os arrays
+públicos (`BP`, `trajPos`, `WARP_DESTS`). `simtest.exe` roda a missão
+inteira headless — é o teste de regressão de cada build.
+
+### 19.3 O que mudou em relação ao JS
+
+- **Partículas em buffers dinâmicos de vértice** (`vbufFlow`, `vbufGal`,
+  `vbufDust`): quads *billboard* com shader aditivo — milhares de pontos por
+  draw call em vez de sprites por objeto
+- **Direct2D para todo o HUD**: textos, painéis, navball e o mapa 2D são
+  desenhados numa camada vetorial sobre o swap chain
+- **Linha tracejada em shader** (`psDash`): o dash/gap da trajetória
+  animada é calculado por comprimento de arco no pixel shader, igual à
+  `LineDashedMaterial` do Three.js
+- **Zoom quase astronômico**: `camDist` vai de ~2.000 km a `3e17` m
+  (~3 milhões de anos-luz de vista) — do cockpit à Via Láctea inteira
+
+---
+
+## Capítulo 20 — A métrica de Alcubierre
+
+### 20.1 A ideia
+
+Em 1994 Miguel Alcubierre publicou uma solução exata das equações de
+Einstein que permite **deslocamento efetivamente superluminal sem violar a
+relatividade local**: uma bolha de espaço-tempo que *contrai* o espaço à
+frente da nave e *expande* atrás. A nave dentro da bolha está em repouso
+local — quem se move é o espaço. Não há aceleração, não há dilatação
+temporal para a tripulação: **o relógio a bordo (τ) é o relógio externo
+(t)**.
+
+O simulador implementa o modelo do projeto científico
+`E:/github/DobraEspacial/` (Alcubierre drive didático em JS), portado fiel
+para `sim.cpp`.
+
+### 20.2 A função de forma f(r)
+
+```
+f(r) = [ tanh σ(r+R) − tanh σ(r−R) ] / 2·tanh σR
+```
+
+Um "degrau suave" de altura 1: f ≈ 1 dentro da bolha (r < R), f ≈ 0 fora
+(r > R), com a transição concentrada na **parede** de espessura ~1/σ.
+
+| Símbolo | Significado | Valor no sim |
+|---------|-------------|--------------|
+| r | distância ao centro da bolha (m) | variável |
+| R | raio da bolha (m) | **200 m** |
+| σ | inclinação da parede (1/m) | **4/20 = 0,2 m⁻¹** |
+
+### 20.3 A expansão do volume θ
+
+```
+θ = v_s · (x_s/r_s) · f′(r_s)        [1/m]
+```
+
+θ é a divergência do campo de deslocamento: **negativa à frente** (o espaço
+contrai) e **positiva atrás** (expande). É o que a malha do "corte lateral"
+do projeto original desenha — aqui, o que tinge o halo da bolha: âmbar onde
+θ < 0, azul onde θ > 0.
+
+### 20.4 A densidade de energia ρ_E
+
+```
+ρ_E = −(c⁴/8πG) · v² · (ρ²/4r²) · f′²       [J/m³]
+```
+
+Sempre **negativa** — o motor exige *matéria exótica*, energia negativa
+concentrada na casca da bolha. É por isso que a telemetria mostra "energia
+exótica" como massa equivalente negativa.
+
+### 20.5 A energia exótica total
+
+```
+E = ∫∫ ρ_E dV = ∫∫ ρ_E · 2πρ dρ dx        malha numérica 220×140
+M_ex = E/c²                                  (kg, negativo)
+```
+
+Integração numérica em simetria cilíndrica sobre ±3R. Medido no simulador:
+
+| Configuração | Energia exótica |
+|--------------|-----------------|
+| v = 10 c, R = 200 m, parede 20 m | **≈ −15,1 massas solares** |
+
+O número é astronomicamente impossível — e é exatamente o que a física
+prevê; a função do painel é mostrar o custo real do sonho.
+
+### 20.6 O fator de dobra
+
+```
+v = w³ · c        w = ∛(v/c)
+```
+
+A escala "Star Trek": w = 1 é a velocidade da luz, w = 2 → 8c, w ≈ 4,6 →
+100c. O painel mostra sempre `v` e `w` juntos (`9.75c (w = 2.14)`).
+
+### 20.7 Dinâmica no simulador
+
+- **Rampa de v em tempo real**: `warpV → alvo` a 0,6/s ao engatar e 0,9/s
+  ao desengatar — a bolha "carrega" e "colapsa" suavemente como no JS
+- **Deslocamento**: `ds = v·c·dt_sim` por passo, corrigido a cada passo na
+  direção do alvo (concessão de gameplay — no JS o curso é uma reta fixa)
+- **Cap de chegada**: um passo em ×500k pode cobrir ~10¹³ m; o deslocamento
+  é limitado à borda da zona de chegada para não "saltar" o destino
+- **Gravidade suspensa na bolha**: dentro de `warpV > 0.5` os faróis não
+  aceleram a nave — na métrica o interior é plano; sem isso a nave ganhava
+  velocidade de queda que a estilingava ao desengatar (ver cap. 23)
+- **Avisos físicos** do `buildWarnings` no painel: horizonte causal quando
+  v ≥ c (a parede frontal é causalmente desconectada da nave), fótons
+  blueshiftados na parede frontal, curvas temporais fechadas possíveis com
+  trajetórias de dobra arbitrárias
+
+### 20.8 Velocidades selecionáveis
+
+```
+0,2 · 0,5 · 0,9 · 1 · 2 · 5 · 10 · 50 · 200 · 1k · 10k · 50k · 100k  (×c)
+```
+
+Sub-luminal para cruzeiro sistêmico; 100.000c atravessa ~0,86 al/dia —
+Proxima Centauri em ~5 dias de tempo simulado.
+
+---
+
+## Capítulo 21 — O catálogo de destinos
+
+### 21.1 Dois tipos de alvo
+
+`WARP_DESTS` (port de `js/data.js`) tem 10 entradas de dois tipos:
+
+- **Corpo real** (`bodyId ≥ 0`): Lua e Marte apontam para `BODIES` — a
+  dobra é só um jeito rápido de chegar a um corpo que já existe na física
+- **Farol fixo** (`bodyId = −1`): ponto heliocêntrico imóvel com posição
+  `(dist·cos θ, 0, dist·sin θ)`, raio físico e **GM real** — estrelas,
+  Plutão, o Centro Galáctico e Andrômeda
+
+### 21.2 Tabela completa
+
+| Destino | Distância | μ (M☉) | Raio (m) | SOI est.* | Chegada | Nota |
+|---------|-----------|--------|----------|-----------|---------|------|
+| Lua | 0,0025 UA | — | 1,74·10⁶ | 0,0044 UA | corpo | 1,28 s-luz |
+| Marte | var. | — | 3,39·10⁶ | 0,039 UA | corpo | ~12,5 min-luz |
+| Plutão | 39,5 UA | 6,6·10⁻⁹ | 1,19·10⁶ | 0,02 UA | **0,01 UA** | anão gelado — pouso válido |
+| Proxima Centauri | 4,25 al | 0,12 | 1,07·10⁷ | 1,8 al | **30 UA** | anã vermelha mais próxima |
+| Alpha Centauri | 4,37 al | 2,0 | 1,30·10⁷ | 5,8 al | **30 UA** | sistema triplo (A+B+Proxima) |
+| Sirius | 8,61 al | 3,06 | 1,46·10⁷ | — | **30 UA** | estrela mais brilhante do céu |
+| Vega | 25,0 al | 2,14 | 2,10·10⁷ | — | **30 UA** | antiga estrela polar |
+| Betelgeuse | 548 al | 16,5 | 6,40·10⁸ | — | **30 UA** | supergigante vermelha |
+| Centro Galáctico | 26.673 al | 4,15·10⁶ | 1,50·10¹⁰ | — | **30 UA** | Sgr A*, buraco negro |
+| Andrômeda (M31) | 2,54 Mal | 1,2·10¹² | 7,50·10¹⁰ | — | **~2,5 al** | galáxia espiral |
+
+*SOI estimada por Laplace `d·(μ/μ☉)^0.4` (cap. 22.2). A "chegada" é onde a
+dobra desengata e a nave entra em órbita — limitada a 30 UA e ao piso
+subluminal (Andrômeda: o núcleo exigiria órbita superluminal a 30 UA, então
+a chegada é a 2,5 al).
+
+### 21.3 O que cada um é
+
+- **Plutão** — único farol "pequeno": superfície sólida real. Toque a
+  <8 m/s encerra a missão como **POUSO EM PLUTÃO**; mais rápido, impacto
+- **As estrelas** — fotosfera = morte instantânea por incineração. São
+  sóis de verdade na física: puxam, capturam, sustentam órbitas
+- **Sgr A*** — 4,15 milhões de M☉ num raio de 0,1 UA: o poço mais fundo
+  do simulador; a 30 UA a velocidade orbital é ~11.000 km/s
+- **Andrômeda** — marcador de galáxia; chegar "nela" é chegar à vizinhança
+  do núcleo — a sim é honesta em admitir que não há sistema ali para orbitar
+
+---
+
+## Capítulo 22 — Os faróis como corpos de verdade
+
+### 22.1 Gravidade de verdade
+
+Cada farol integra o loop de N corpos da nave com `a = −μ/d³·d⃗`, igual
+aos planetas — com um corte de ~3,2 al por desempenho (além disso o termo é
+desprezível). Consequência: a nave **cai, orbita e escapa** de Proxima ou
+Sirius como de qualquer corpo. Não é cenário — é mecânica.
+
+### 22.2 A zona de influência (≤30 UA)
+
+O farol vira o **primário local** quando domina a gravidade dentro da sua
+zona:
+
+```
+zona = min( 30 UA , SOI )       SOI = d·(μ/μ☉)^0.4   (Laplace)
+```
+
+- Estrelas: SOI ≈ 2–6 al ≫ 30 UA → zona = **30 UA** (regra do jogador)
+- Plutão: SOI real ≈ 0,02 UA → zona = **0,02 UA** (física, não a regra)
+- Sgr A*/Andrômeda: SOI descomunal → 30 UA
+
+Dentro da zona, `st.primBcn` aponta o farol e o sistema inteiro passa a
+tratá-lo como corpo primário:
+
+| Sistema | Comportamento com farol primário |
+|---------|----------------------------------|
+| Telemetria | "Corpo primário: Alpha Centauri", altitude sobre a fotosfera |
+| Elementos | apoastro/periastro/energia **em relação à estrela** |
+| Navball | pró-grade/radial relativos à órbita da estrela |
+| Mapa 2D | centra no farol, mostra a nave orbitando |
+| Previsão | trajetória no referencial do farol (órbita = elipse fechada) |
+| Painel CORPO | gravidade superficial, "plasma estelar", EVA impossível |
+| Passos | integração curta perto da fotosfera (como os planetas) |
+
+### 22.3 Chegada = inserção orbital
+
+Desengatar parado num poço de 2 M☉ é sentença de morte. Por isso a chegada
+a um farol **insere a nave em órbita circular** automaticamente:
+
+```
+r_arr = max( rVis·20 , min(30 UA, SOI/2) , μ/(0,3c)²·1,2 )
+v     = √(μ/r_arr)   tangente no plano eclíptico
+```
+
+O piso `μ/(0,3c)²` garante órbita subluminal mesmo em Sgr A* e Andrômeda.
+Toast na chegada: *"Órbita circular a 15,0 UA — Alpha Centauri"* — e a fase
+vira EM ÓRBITA. A partir daí é voo normal: motor, SAS, correções,
+previsão — tudo sem dobra, como pedido: **a menos de 30 UA volta-se a
+viajar sem dobrar**.
+
+### 22.4 A fotosfera por segmento
+
+A velocidade no fundo do poço de uma estrela é relativista (~200.000 km/s);
+um passo de física cruza o diâmetro inteiro. O contato passou a ser testado
+pela **menor distância do segmento do passo ao centro**, não pelo extremo —
+atravessar a fotosfera incinera sempre, em qualquer warp de tempo.
+
+### 22.5 O que já acontecia antes
+
+Mesmo antes deste capítulo os faróis não eram decoração: tinham GM
+integrado, círculos de aproximação, linha de rota e marcador magenta. O
+que faltava era o que a física exige de quem chega — e é o capítulo 23.
+
+---
+
+## Capítulo 23 — A caça ao bug da estilingue fantasma
+
+### 23.1 O sintoma
+
+Relato do piloto: *"chegando em Alpha Centauri, mesmo em dobra, preciso
+aumentar a potência para aproximar — senão ela vai se afastando"*.
+
+### 23.2 A reprodução
+
+`SPACE_WARPSHOT=4,v=200,orb,eng,fast` — a captura mostrou:
+
+```
+Destino alcançado: Alpha Centauri      ← toast disparou
+Distância ao alvo: 57 UA               ← …mas já a 57 UA?
+Velocidade rel.: 11.751 km/s           ← velocidade real enorme
+v p/ o alvo: −1.515.298.358 m/s        ← FUGINDO a ~5.000 c
+```
+
+### 23.3 A cadeia causal
+
+1. A chegada antiga fazia `vel = 0` — a nave **parava** a 8 raios
+   estelares de uma estrela de 2 massas solares
+2. Desengatada, a gravidade real do farol a fazia despencar no poço
+3. No periastro a velocidade é ~200.000 km/s; com passos de integração
+   grandes, a nave **atravessava o centro de massa** num salto só — o
+   ponto material funcionava como uma "fenda" gravitacional
+4. Ela saía estilingada do outro lado a ~5.000c — a distância ao alvo só
+   crescia, e só a bolha a alcançava de novo
+
+### 23.4 A cura (três camadas)
+
+| Camada | Correção |
+|--------|----------|
+| Chegada | órbita circular automática — nunca despenca (cap. 22.3) |
+| Na bolha | gravidade do farol suspensa com warpV > 0,5 — sem acúmulo de queda |
+| No contato | fotosfera por segmento — atravessar incinera de verdade |
+
+O caso ficou como o exemplo preferido do projeto de *por que a simulação
+precisa ser honesta*: o bug só existia porque a gravidade era real.
+
+---
+
+## Capítulo 24 — Os efeitos visuais da dobra
+
+### 24.1 A bolha
+
+- **Casca fresnel** (`ps_atmo` reutilizado): esfera emissiva ciano ao
+  redor da nave, pulsando com o campo — a parede da bolha
+- **Tintas de curvatura**: halo **âmbar à frente** (θ < 0, contração) e
+  **azul atrás** (θ > 0, expansão) — a assinatura visual da métrica
+- A nave alinha o nariz ao rumo da bolha; a previsão de trajetória é
+  suspensa em dobra; atravessar corpos em dobra não é colisão
+
+### 24.2 Streaks de estrelas
+
+56 rastros aditivos escorrem da frente para trás ao redor da bolha —
+confinados à vizinhança dela (antes escalavam com o zoom e cobriam a
+galáxia inteira). Visíveis até da cabine.
+
+### 24.3 O túnel da proa (cabine)
+
+Port do `ForwardView` do projeto E, em screen-space sobre o vidro:
+
+- **~420 estrelas em túnel** convergindo ao ponto de fuga — a direção real
+  da bolha projetada no vidro
+- **Aberração relativística**: o campo comprime `1/(1 + 0,18·v)` na
+  direção do movimento — quanto mais rápido, mais o céu se junta à frente
+- **Glow azul** no ponto de fuga crescendo com v, cores reais de estrela
+  (branco/âmbar/azulado), **anel tracejado da parede da bolha**
+- **Alfa ≤ 0,7** — todos os dados do HUD continuam legíveis por cima
+
+### 24.4 Marcadores e rotas
+
+- **Linha de rota** nave→destino tracejada ciano (escala com o zoom,
+  começa no nariz — a versão proporcional à distância era invisível)
+- **Alvo-corpo**: anel pulsante âmbar + seta na cabine
+- **Alvo-farol**: anel pulsante **magenta** `DOBRA ‹nome› ‹dist›`
+- **Nave**: anel branco pulsante `NAVE` em zoom grande — para julgar
+  distâncias entre a nave e os astros quando ela some de vista
+
+---
+
+## Capítulo 25 — A Via Láctea em escala
+
+### 25.1 O problema do zoom
+
+Com alvos a 4+ al, dar zoom-out fazia o sistema sumir — nenhuma referência
+de *onde* a nave está na galáxia. Solução: camadas progressivas por escala.
+
+### 25.2 Círculos de aproximação
+
+Cada farol desenha um **círculo tracejado na sua cor** (~`rVis·20`, mín.
+~2 UA) quando o zoom o enquadra — a mesma linguagem visual das órbitas
+planetárias. Plutão ganhou órbita heliocêntrica tracejada real.
+
+### 25.3 O disco galáctico
+
+Acima de ~40 al de vista (`camDist > 4e14`), com LINHAS ORBITAIS ligadas:
+
+- **720 partículas de disco** ao redor do centro galáctico com densidade
+  `r = R·rand²` — concentradas no núcleo como uma galáxia vista de cima
+- **280 partículas de borda** num anel a **55.000 al** — o limite do disco
+- Hash fixo por partícula: **sem cintilação** — posições e brilhos
+  determinísticos
+- **Órbita do Sol**: linha tracejada a ~26.700 al do centro — nossa órbita
+  galáctica real
+- Tamanho `camDist·0,006` com piso de 3 px — visível de 8 mil a 25 mil al
+
+O cap de zoom subiu para `3e17` m (~3 milhões de al) para enquadrar a
+galáxia inteira e avistar Andrômeda. O plano `far` da projeção escala
+automaticamente (`zf = camDist·10⁵`).
+
+---
+
+## Capítulo 26 — Velocidade efetiva ao alvo
+
+### 26.1 A pergunta do piloto
+
+"Qual é a velocidade **real** com que me aproximo do alvo — a que eu
+precisaria sem a dobra?" Dentro da bolha a nave está parada localmente;
+o que encolhe a distância é a soma do movimento real com o deslocamento
+da bolha projetado no rumo do alvo.
+
+### 26.2 A fórmula
+
+```
+v_ef = (v⃗_nave − v⃗_alvo)·û  +  warpV·c·(warpDir·û)
+
+û = (p⃗_alvo − p⃗_nave) / |…|        direção ao alvo
+```
+
+| Símbolo | Unidade | Origem |
+|---------|---------|--------|
+| v⃗_nave | m/s | `st.vel` (velocidade real) |
+| v⃗_alvo | m/s | `BV[corpo]` ou 0 (farol fixo) |
+| warpV·c | m/s | deslocamento da bolha |
+| warpDir | — | rumo corrente da bolha |
+
+### 26.3 Onde aparece
+
+- Telemetria direita: **`v p/ o alvo`** (ciano) sob "v da bolha"
+- Cabine: segunda linha da caixa magenta sob a fita de rumo
+- Painel DOBRA: **`v efetiva p/ alvo`** na telemetria
+
+Formato: ≥10⁷ m/s → `2.92e+08 km/s (975c)`; abaixo, km/s ou m/s normal.
+Foi o número que denunciou o bug da estilingue: leu **−1,5·10⁹ m/s** —
+a nave fugindo a 5.000c.
+
+---
+
+## Capítulo 27 — O modelo unificado de alvo
+
+### 27.1 O problema que resolveu
+
+Originalmente havia dois alvos paralelos — `targetId` (corpos) e
+`warpDestId` (destinos de dobra) — e os sistemas adivinhavam qual valia.
+O alvo marcado "Lua" convivia com destino de dobra "Proxima" e os
+marcadores/telemetria discordavam.
+
+### 27.2 A solução: `st.selIsWarp`
+
+Uma única flag diz **o que o alvo marcado é**:
+
+- `false` → o alvo é `BODIES[targetId]` — anel âmbar, marcador de seta,
+  VIAJAR/AP funcionam normalmente
+- `true` → o alvo é `WARP_DESTS[warpDestId]` — anel magenta DOBRA, a
+  rota de dobra, e o piloto automático avisa "sem rota orbital"
+
+Bônus: Lua/Marte em dobra **sincronizam** `targetId` — a dobra a eles
+vira só o meio de chegar ao corpo que já era alvo.
+
+### 27.3 A lista unificada na página inicial
+
+O DESTINO virou uma **lista rolável única** (roda do mouse):
+
+```
+— SISTEMA SOLAR —   (9 corpos, distância real nave→corpo à direita)
+— DOBRA —           (Plutão + 7 estrelas, distância em anos-luz)
+```
+
+O painel DOBRA ficou só com o essencial: nome do destino, distância,
+velocidades, ENGATAR, telemetria e avisos — centralizado, com botão ✕.
+Se o alvo marcado não tem rota de dobra (ex.: Júpiter), o painel avisa e
+desabilita o engate.
+
+### 27.4 Guardas
+
+- `travelClick`/`retraceClick` recusam alvo-farol ("sem rota orbital")
+- A fase `orbit` do AP exige alvo-corpo
+- Ao lançar com farol marcado, `targetId` recai sobre a Terra — nunca
+  indexa `WARP_DESTS` por engano
+
+---
+
+## Capítulo 28 — Fluxo de partículas na trajetória
+
+### 28.1 O efeito
+
+Sobre a linha tracejada da previsão correm **ondas de luz**: 8 pulsos × 12
+partículas viajando do nariz ao fim da trajetória em loop (~11 s/volta).
+Cada pulso: **cabeça clara** (pode estourar a branco no blend aditivo) e
+**cauda alpha que esmaece sem morrer** (piso 0,15) — a "calda de luz".
+
+### 28.2 A lição do comprimento de arco
+
+A primeira versão distribuía partículas por **índice de ponto**
+(`i/trajN`) — e com trajetórias de 9 pontos (impacto próximo) todas as 96
+partículas se amontoavam num traço, invisíveis. A correção: distribuir por
+**fração do comprimento de arco** (`trajBase`), interpolando posições —
+as ondas cobrem a linha visível inteira com 9 ou 3.200 pontos.
+
+### 28.3 Cor acompanha a linha
+
+Ciano normal; **avermelhado quando a previsão termina em impacto** —
+a mesma informação da linha reforçada nas partículas.
+
+---
+
+## Capítulo 29 — Ferramentas de depuração
+
+| Gancho | Efeito |
+|--------|--------|
+| `build.bat` | compila `space.exe` + `simtest.exe` |
+| `simtest.exe` | missão Terra→Lua headless — regressão de física |
+| `SPACE_AUTOSHOT` | capturas variadas do voo |
+| `SPACE_BODYSHOT=<corpo>[,dist]` | foca um corpo e grava PNG |
+| `SPACE_MENUSHOT=<sel>` | página inicial em 3 posições de scroll |
+| `SPACE_WARPSHOT=<idx>[,v=N][,eng][,orb][,cp][,nopan][,fast][,d=dist]` | dobra: destino, v alvo, engatado, em órbita, cabine, sem painel, acelerado, zoom |
+| `SPACE_ESC` | menu do ESC sobre a abertura |
+| `SPACE_FLYTEST` / `SPACE_FLYMANUAL` | validação do voo manual |
+
+Todas as capturas saem como `shot_*.png` na pasta `cpp/` — foi assim que
+cada feature deste livro foi verificada visualmente.
+
+---
+
+## Capítulo 30 — Limitações honestas da Parte II
+
+O que a dobra **não** modela (de propósito):
+
+- **Geometria completa da métrica** — a nave se desloca a v·c; não
+  simulamos o tensor, horizontes nem o campo de fótons no casco
+- **Movimento próprio dos faróis** — Proxima tem movimento próprio real
+  (~3,8″/ano); aqui são pontos fixos heliocêntricos
+- **Alpha Cen como sistema triplo** — modelada como massa única 2 M☉
+  (A+B); Proxima é um farol separado
+- **Física galáctica** — a 26 mil al domina o potencial do disco/bojo, não
+  um ponto; GC e Andrômeda são faróis simbólicos
+- **Órbitas inclinadas dos exoplanetas** — nada orbita os faróis; são
+  fontes pontuais de gravidade
+- **A energia exótica não custa nada** — mostramos −15 M☉, mas não há
+  "combustível de dobra"; engatar é livre
+- **Curvas temporais fechadas** — os avisos existem, o paradoxo não é
+  simulado
+
+O que é **fiel**: f(r), θ e ρ_E de Alcubierre, a integral da energia
+exótica, v = w³c, τ = t dentro da bolha, gravitação real dos faróis,
+inserção orbital na chegada, contato com a fotosfera, SOI de Laplace e a
+aberração visual do túnel.
+
+---
+
+*Fim da Parte II. Que suas bolhas sejam estáveis e seus poços, orbitáveis.*

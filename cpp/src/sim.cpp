@@ -111,7 +111,7 @@ void setPhase(const char* p) {
     }
     st.phase = p;
     st._corrRem = 0;      // correção pendente de outra fase não se aplica mais
-    trajHit.on = false;   // mudou de fase = estado mudou: previsão anterior não vale
+    trajHit.on = false; trajHit.bcn = -1;   // mudou de fase = previsão anterior não vale
     if (!std::strcmp(p, "orbit")) { st.wantAlign = false; st.aligning = false; }
     if (onPhaseChange) onPhaseChange(p);
 }
@@ -189,6 +189,22 @@ void physStep(double h) {
         const double a = -BODIES[i].mu / (d2 * d);
         ax += a * dx; az += a * dz;
     }
+    // gravidade dos faróis de dobra — estrelas/planetas anões fixos com GM real;
+    // a nave pode ser capturada e orbitar Proxima, Sirius etc. (guarda de 2 al
+    // por desempenho: além disso o termo é desprezível). Dentro da bolha
+    // (warpV>0.5) o termo não se acumula — no interior da métrica o espaço é
+    // plano e sem ele a nave ganhava velocidade de queda que a estilingava
+    // para fora do sistema ao desengatar perto da estrela
+    for (int i = 0; i < N_WARP_DESTS && st.warpV < 0.5; i++) {
+        const WarpDest& wd = WARP_DESTS[i];
+        if (wd.bodyId >= 0 || wd.mu <= 0) continue;
+        const double dx = p.x - std::cos(wd.ang) * wd.dist, dz = p.z - std::sin(wd.ang) * wd.dist;
+        const double d2 = dx * dx + dz * dz;
+        if (d2 > 9e32) continue;
+        const double d = std::sqrt(d2);
+        const double a = -wd.mu / (d2 * d);
+        ax += a * dx; az += a * dz;
+    }
     st._gx = ax; st._gz = az;
     // arrasto atmosférico (corpo primário com atmosfera)
     const Body& prim = BODIES[st.primaryId];
@@ -235,17 +251,52 @@ double maxStep() {
             return 30;
         }
     }
+    // perto de um farol: passos curtos conforme a altitude sobre a fotosfera —
+    // passos de 200 s a ~200 mil km/s de queda li o poço inteiro de uma vez
+    if (st.primBcn >= 0) {
+        const double alt = st.pos.dist(warpDestPosI(st.primBcn)) - WARP_DESTS[st.primBcn].rVis;
+        if (alt < 2e7) return 3;
+        if (alt < 1e8) return 10;
+        if (alt < 1e9) return 30;
+        if (alt < 1e10) return 60;
+    }
     return 200;
+}
+
+// menor distância do ponto (cx,cz) ao segmento [ax,az]→[bx,bz] — detecta
+// travessia de fotosfera mesmo quando o passo salta por cima do corpo
+static double segMinDist(double ax, double az, double bx, double bz, double cx, double cz) {
+    const double dx = bx - ax, dz = bz - az;
+    const double L2 = dx * dx + dz * dz;
+    const double t = L2 > 0 ? clampd(((cx - ax) * dx + (cz - az) * dz) / L2, 0, 1) : 0;
+    return std::hypot(ax + t * dx - cx, az + t * dz - cz);
 }
 
 double advance(double sim) {
     double left = sim;
     while (left > 1e-9) {
         const double h = std::min(maxStep(), left);
+        const double ppx = st.pos.x, ppz = st.pos.z;
         physStep(h);
         left -= h;
         if (simHook) simHook(h);
         if (findPrimary() != st.primaryId) break;
+        // túnel: o segmento do passo atravessou uma fotosfera — a amostragem de
+        // extremo perdia contatos a velocidade relativista perto de estrelas
+        if (st.warpV < 0.5 && !st.over) {
+            for (int i = 0; i < N_WARP_DESTS; i++) {
+                const WarpDest& wd = WARP_DESTS[i];
+                if (wd.bodyId >= 0 || wd.rVis <= 0 || wd.mu <= 1e18) continue;
+                const double bx = std::cos(wd.ang) * wd.dist, bz = std::sin(wd.ang) * wd.dist;
+                if (segMinDist(ppx, ppz, st.pos.x, st.pos.z, bx, bz) <= wd.rVis) {
+                    endMission("INCINERADA", std::string("A nave mergulhou na fotosfera de ") + wd.nome + ".", "bad");
+                    break;
+                }
+            }
+            if (!st.over && segMinDist(ppx, ppz, st.pos.x, st.pos.z, 0, 0) <= BODIES[0].r)
+                endMission("INCINERADA", "A nave mergulhou na fotosfera do Sol.", "bad");
+        }
+        if (st.over) break;
         if (st.pos.lenSq() < BODIES[0].r * BODIES[0].r * 1.05) break;
         bool contact = false;
         for (int i = 1; i < 10; i++) {
@@ -349,7 +400,7 @@ Cmd autoCmd() {
     // evasão automática de colisão
     if (!trajHit.on || trajStale) st.evading = false;
     if (st.ap && trajHit.on && !trajStale && !st.aligning && trajHit.id != st.targetId
-        && phaseIs({ "orbit","cruise","tWait" })) {
+        && trajHit.bcn < 0 && phaseIs({ "orbit","cruise","tWait" })) {
         const Body& b = BODIES[trajHit.id];
         const Orb el2 = orbElems(relR, relV, prim.mu);
         const bool periSafe = el2.bound && el2.rp > prim.r + (prim.rho0 ? 250e3 : 10e3);
@@ -449,7 +500,7 @@ Cmd autoCmd() {
             Cmd c; c.dir = vhat; c.hasDir = true; c.thr = 1; return c;
         }
         if (st.phase == "orbit") {
-            if (st.ap && st.userPicked && st.targetId >= 0 && st.targetId != st.primaryId && st.fuel > 0) travelClick();
+            if (st.ap && st.userPicked && st.destSel >= 0 && st.targetId >= 0 && st.targetId != st.primaryId && st.fuel > 0) travelClick();
             return {};
         }
         if (st.phase == "cruise") {
@@ -725,6 +776,7 @@ void simStep(double dtSim) {
             if (c3.hasDir) st.thrustDir.copy(c3.dir);
         }
     }
+    updateWarp(sim, dtSim);
     ephem(st.clock);
     consumeO2(sim);
     // térmica: casco = equilíbrio radiativo com o Sol
@@ -778,6 +830,26 @@ void postStep() {
         }
     }
 
+    // farol de dobra como primário local — dentro da sua zona de influência
+    // (≤30 UA) a órbita passa a ser contada em relação a ele
+    const int bcnNow = st.primaryId == 0 ? findBeaconPrim() : -1;
+    if (bcnNow != st.primBcn) {
+        if (bcnNow >= 0) {
+            const WarpDest& wd = WARP_DESTS[bcnNow];
+            Vec3 br, bv; br.copy(st.pos).sub(warpDestPosI(bcnNow)); bv.copy(st.vel);
+            const bool bound = orbElems(br, bv, wd.mu).bound;
+            if (bound && phaseIs({ "cruise","escape","tWait","tBurn","orbit" })) {
+                setPhase("orbit");
+                toast(std::string("Capturado por ") + wd.nome + " — órbita estabelecida", "warn");
+            } else if (!st.over) {
+                toast(std::string("Influência de ") + wd.nome + " — sobrevoo do poço", "warn");
+            }
+        } else if (st.primBcn >= 0 && !st.over) {
+            toast(std::string("Fora da influência de ") + WARP_DESTS[st.primBcn].nome, "warn");
+        }
+        st.primBcn = bcnNow;
+    }
+
     const Body& prim = BODIES[st.primaryId];
     const Body& tgt = BODIES[st.targetId];
     if (tgt.parent == 0 || tgt.parent == st.primaryId) {
@@ -790,8 +862,9 @@ void postStep() {
         }
     }
 
-    // contato com corpos sólidos
-    for (int i = 0; i < 10; i++) {
+    // contato com corpos sólidos (dentro da bolha a nave surfa o espaço —
+    // atravessar um corpo em dobra não é colisão física)
+    for (int i = 0; i < 10 && st.warpV < 0.5; i++) {
         const Body& b = BODIES[i];
         if (!b.solid) continue;
         const double d = st.pos.dist(BP[i]);
@@ -816,6 +889,25 @@ void postStep() {
             break;
         }
     }
+    // faróis de dobra: tocar a fotosfera de uma estrela incinera; Plutão tem
+    // superfície sólida — toque suave encerra a missão como pouso
+    for (int i = 0; i < N_WARP_DESTS && st.warpV < 0.5 && !st.over; i++) {
+        const WarpDest& wd = WARP_DESTS[i];
+        if (wd.bodyId >= 0 || wd.rVis <= 0) continue;
+        const Vec3 bp(std::cos(wd.ang) * wd.dist, 0, std::sin(wd.ang) * wd.dist);
+        if (st.pos.dist(bp) > wd.rVis) continue;
+        if (wd.mu > 1e18) {
+            endMission("INCINERADA", std::string("A nave mergulhou na fotosfera de ") + wd.nome + ".", "bad");
+        } else {
+            const double vImp = st.vel.len();
+            if (vImp < 8) endMission("POUSO EM PLUTÃO", "A nave pousou na planície de nitrogênio gelado.", "ok");
+            else {
+                char msg[256]; std::snprintf(msg, sizeof msg, "A nave atingiu a superfície a %.0f m/s.", vImp);
+                endMission("IMPACTO EM PLUTÃO", msg, "bad");
+            }
+        }
+        break;
+    }
     const double dSun = st.pos.len();
     if (dSun < BODIES[0].r * 1.02) endMission("INCINERADA", "A nave mergulhou na fotosfera do Sol.", "bad");
     for (int i = 0; i < 10; i++) {
@@ -827,8 +919,8 @@ void postStep() {
     }
 
     // botões de contexto
-    Vec3 pr, pv; relTo(st.primaryId, pr, pv);
-    const double enLoc = pv.lenSq() / 2 - prim.mu / pr.len();
+    Vec3 pr, pv; relToPrim(pr, pv);
+    const double enLoc = pv.lenSq() / 2 - primBody().mu / pr.len();
     const bool boundHere = enLoc < 0 && !phaseIs({ "pre","count","ascent","coastApo","circ","deorbit","descent","landed" });
     const bool orbitOk = st.phase == "orbit" || boundHere;
     st.uiLand = orbitOk && prim.solid;
@@ -885,6 +977,19 @@ double trajH(double px, double pz) {
         if (d < b.r * 4) { if (h > 80) h = 80; continue; }
         if (d < b.r * 8) { if (h > 200) h = 200; continue; }
         const double T = 2 * PI * std::sqrt(d * d * d / b.mu);
+        const double c = clampd(T / 1500, 400, 30000);
+        if (c < h) h = c;
+    }
+    // faróis de dobra — mesma escala de refinamento perto da fotosfera
+    for (int i = 0; i < N_WARP_DESTS; i++) {
+        const WarpDest& wd = WARP_DESTS[i];
+        if (wd.bodyId >= 0 || wd.mu <= 0) continue;
+        const double d = std::hypot(px - std::cos(wd.ang) * wd.dist, pz - std::sin(wd.ang) * wd.dist);
+        if (d < wd.rVis * 1.3) return 10;
+        if (d < wd.rVis * 2) { if (h > 25) h = 25; continue; }
+        if (d < wd.rVis * 4) { if (h > 80) h = 80; continue; }
+        if (d < wd.rVis * 8) { if (h > 200) h = 200; continue; }
+        const double T = 2 * PI * std::sqrt(d * d * d / wd.mu);
         const double c = clampd(T / 1500, 400, 30000);
         if (c < h) h = c;
     }
@@ -979,10 +1084,12 @@ bool probeTLI(int tid) {
 }
 void updateTraj() {
     const int ref = st.primaryId;
+    const int bref = st.primBcn;                 // farol como referencial local
+    const Vec3 bp0 = bref >= 0 ? warpDestPosI(bref) : Vec3();
     double px = st.pos.x, pz = st.pos.z, vx = st.vel.x, vz = st.vel.z;
     double t = st.clock;
     int n = 0;
-    trajHit.on = false; trajMinRef = 1e300;
+    trajHit.on = false; trajHit.bcn = -1; trajMinRef = 1e300;
     for (int i = 0; i < TRAJ_N; i++) {
         ephAt(t);
         const double rp = std::hypot(px, pz);
@@ -994,26 +1101,58 @@ void updateTraj() {
             const double a = -BODIES[j].mu / (d2 * d);
             ax += a * dx; az += a * dz;
         }
+        // gravidade dos faróis — sem ela a previsão perto de uma estrela de
+        // dobra era uma linha reta (a estrela curva de verdade a trajetória)
+        for (int j = 0; j < N_WARP_DESTS; j++) {
+            const WarpDest& wd = WARP_DESTS[j];
+            if (wd.bodyId >= 0 || wd.mu <= 0) continue;
+            const double dx = px - std::cos(wd.ang) * wd.dist, dz = pz - std::sin(wd.ang) * wd.dist;
+            const double d2 = dx * dx + dz * dz;
+            if (d2 > 9e32) continue;
+            const double d = std::sqrt(d2);
+            const double a = -wd.mu / (d2 * d);
+            ax += a * dx; az += a * dz;
+        }
+        const double ppx = px, ppz = pz;
         vx += ax * h; vz += az * h;
         px += vx * h; pz += vz * h;
         t += h;
         ephAt(t);
-        const double dRef = std::hypot(px - _tp[ref].x, pz - _tp[ref].z);
+        const double rfx = bref >= 0 ? bp0.x : _tp[ref].x;
+        const double rfz = bref >= 0 ? bp0.z : _tp[ref].z;
+        const double dRef = std::hypot(px - rfx, pz - rfz);
         if (dRef < trajMinRef) trajMinRef = dRef;
-        trajPos[i * 3] = (float)((px - _tp[ref].x) * SC);
+        trajPos[i * 3] = (float)((px - rfx) * SC);
         trajPos[i * 3 + 1] = 0;
-        trajPos[i * 3 + 2] = (float)((pz - _tp[ref].z) * SC);
+        trajPos[i * 3 + 2] = (float)((pz - rfz) * SC);
         n = i + 1;
         int hit = -1;
-        if (rp > 8e13) break;
+        // escape heliocêntrico — longe de tudo o que é modelado a reta não
+        // informa mais nada (cobre Proxima→Vega; GC/Andrômeda são só de dobra)
+        if (rp > 3e18) break;
         for (int j = 0; j < 10; j++) {
             if (std::hypot(px - _tp[j].x, pz - _tp[j].z) < BODIES[j].r) { hit = j; break; }
         }
         if (hit >= 0) {
             trajHit.on = true; trajHit.id = hit; trajHit.t = t - st.clock; trajHit.tAbs = t;
-            trajHit.rx = _tp[ref].x * SC; trajHit.rz = _tp[ref].z * SC;
+            trajHit.rx = rfx * SC; trajHit.rz = rfz * SC;
             break;
         }
+        // fotosfera dos faróis — por segmento, a estrela é estreita demais
+        // para a amostragem de extremo a ~200 mil km/s
+        for (int j = 0; j < N_WARP_DESTS; j++) {
+            const WarpDest& wd = WARP_DESTS[j];
+            if (wd.bodyId >= 0 || wd.rVis <= 0) continue;
+            const double bx = std::cos(wd.ang) * wd.dist, bz = std::sin(wd.ang) * wd.dist;
+            if (segMinDist(ppx, ppz, px, pz, bx, bz) < wd.rVis) {
+                trajHit.on = true; trajHit.id = -1; trajHit.bcn = j;
+                trajHit.t = t - st.clock; trajHit.tAbs = t;
+                trajHit.rx = rfx * SC; trajHit.rz = rfz * SC;
+                hit = -2;
+                break;
+            }
+        }
+        if (hit == -2) break;
     }
     trajN = n;
     double acc = 0; trajBase[0] = 0;
@@ -1028,6 +1167,7 @@ void updateTraj() {
 void travelClick() {
     if (st.phase != "orbit") return;
     const int tid = st.destSel;
+    if (tid < 0) { toast("Alvo de dobra — viagem só pelo painel DOBRA", "warn"); return; }
     const Body& tgt = BODIES[tid], & prim = BODIES[st.primaryId];
     if (tid == st.primaryId) { toast(std::string("Você já está orbitando ") + tgt.nome, "warn"); return; }
     st.targetId = tid;
@@ -1072,6 +1212,7 @@ void fixClick() {
 void retraceClick() {
     if (st.over || st.phase == "pre" || st.phase == "count") return;
     const int tid = st.destSel;
+    if (tid < 0) { toast("Alvo de dobra — viagem só pelo painel DOBRA", "warn"); return; }
     if (tid == st.primaryId) { toast(std::string("Você já está orbitando ") + BODIES[tid].nome, "warn"); return; }
     st.targetId = tid;
     st.userPicked = true;
@@ -1157,8 +1298,11 @@ void launch(const char* mat, int crew, double fuelT, int o2days) {
     st.fMax = TWR_PAD * st.mass * G0;
     st.o2Max = st.crew * 0.84 * o2days;
     st.o2 = st.o2Max;
-    // alvo = destino escolhido no menu (padrão do JS: Lua)
-    st.homeId = 3; st.primaryId = 3; st.targetId = (st.destSel >= 0 && st.destSel != 3) ? st.destSel : 9;
+    // alvo = destino escolhido no menu (padrão do JS: Lua); farol de dobra
+    // deixa sem alvo orbital — os marcadores usam selIsWarp+warpDestId
+    st.homeId = 3; st.primaryId = 3;
+    st.targetId = (st.selIsWarp && warpDest().bodyId < 0) ? 3
+        : (st.destSel >= 0 && st.destSel != 3) ? st.destSel : 9;
     st.userPicked = true;
     const Body& b = BODIES[3];
     ephem(st.clock);
@@ -1179,4 +1323,224 @@ void simReset() {
     st.probeMul = pm;
     trajHit.on = false; trajN = 0; trajMinRef = 1e300;
     ephem(0);
+}
+
+// ============================================================================
+// Motor de dobra — métrica de Alcubierre (1994)
+// Port de DobraEspacial/js/physics.js + js/sim.js. Unidades SI; v em fração de c.
+// ============================================================================
+const double C_LIGHT = 299792458.0;
+const double LY_M = 9.4607304725808e15;
+static constexpr double G_NEWTON = 6.67430e-11;
+
+// destinos — port de js/data.js DESTINATIONS. Lua/Marte apontam para os corpos
+// reais; os demais são faróis fixos heliocêntricos (o sistema só tem 10 corpos).
+WarpDest WARP_DESTS[] = {
+    // id          nome                        nota                             corpo  distância (m)   ângulo  raio visual  GM (m³/s²)      cor
+    { "lua",       "Lua",                     "1,28 s-luz — corpo real",        9,   0,           0,    0,       0,              0x000000 },
+    { "marte",     "Marte",                   "~12,5 min-luz — corpo real",     4,   0,           0,    0,       0,              0x000000 },
+    { "plutao",    "Plutão",                  "~5,5 h-luz — anão gelado",      -1,   5.913e12,    3.50, 1.19e6,  8.696e11,       0xcbb59a },
+    { "proxima",   "Proxima Centauri",        "4,25 al — estrela mais próxima",-1,   4.2465*LY_M, 0.55, 1.07e7,  0.1221*MU_SUN,  0xff8050 },
+    { "alfacen",   "Alpha Centauri",          "4,37 al — sistema triplo",      -1,   4.37*LY_M,   0.95, 1.30e7,  2.0*MU_SUN,     0xffd9a0 },
+    { "sirius",    "Sirius",                  "8,61 al — mais brilhante do céu",-1,  8.611*LY_M,  1.70, 1.46e7,  3.06*MU_SUN,    0xd0e2ff },
+    { "vega",      "Vega",                    "25,0 al — antiga estrela polar",-1,   25.04*LY_M,  2.40, 2.10e7,  2.14*MU_SUN,    0xa8c8ff },
+    { "betelgeuse","Betelgeuse",              "548 al — supergigante vermelha",-1,   548.0*LY_M,  3.20, 6.40e8,  16.5*MU_SUN,    0xff5838 },
+    { "centro",    "Centro Galáctico",        "26.673 al — Sgr A*",            -1,   26673.0*LY_M,4.30, 1.50e10, 4.15e6*MU_SUN,  0xff9fd0 },
+    { "andromeda", "Andrômeda (M31)",         "2,54 Mal — galáxia espiral",    -1,   2.537e6*LY_M,5.30, 7.50e10, 1.2e12*MU_SUN,  0xcfa8ff },
+};
+const int N_WARP_DESTS = (int)(sizeof(WARP_DESTS) / sizeof(WARP_DESTS[0]));
+
+// f(r) = [tanh σ(r+R) − tanh σ(r−R)] / 2 tanh σR — degrau suave: 1 dentro, 0 fora
+double alcF(double r, double R, double sigma) {
+    const double tR = std::tanh(sigma * R);
+    if (tR == 0) return 0;
+    return (std::tanh(sigma * (r + R)) - std::tanh(sigma * (r - R))) / (2 * tR);
+}
+
+// df/dr (1/m) — só a casca contribui
+double alcFDr(double r, double R, double sigma) {
+    const double tR = std::tanh(sigma * R);
+    if (tR == 0) return 0;
+    const double c1 = std::cosh(sigma * (r + R)), c2 = std::cosh(sigma * (r - R));
+    return sigma * (1 / (c1 * c1) - 1 / (c2 * c2)) / (2 * tR);
+}
+
+// θ = v_s (x_s/r_s)·f′(r_s) — expansão do volume: <0 à frente, >0 atrás (1/m)
+double alcTheta(double xs, double r, double vFrac, double R, double sigma) {
+    if (r < 1e-12) return 0;
+    return vFrac * (xs / r) * alcFDr(r, R, sigma);
+}
+
+// ρ_E = −(c⁴/8πG)·v²·(ρ²/4r²)·f′²  (J/m³) — sempre negativa: matéria exótica
+double alcRhoE(double xs, double rho, double vFrac, double R, double sigma) {
+    const double r = std::sqrt(xs * xs + rho * rho);
+    if (r < 1e-12) return 0;
+    const double fp = alcFDr(r, R, sigma);
+    return -(C_LIGHT * C_LIGHT * C_LIGHT * C_LIGHT) / (8 * PI * G_NEWTON)
+         * vFrac * vFrac * (rho * rho / (4 * r * r)) * fp * fp;
+}
+
+// integral numérica da energia exótica (dV = 2πρ dρ dx, malha 220×140) → kg (E/c²)
+double alcExoticKg(double R, double sigma, double vFrac) {
+    if (vFrac == 0) return 0;
+    const double xMax = 3 * R, rhoMax = 3 * R;
+    const int nx = 220, nr = 140;
+    const double dx = 2 * xMax / nx, dr = rhoMax / nr;
+    double E = 0;
+    for (int i = 0; i < nx; i++) {
+        const double xs = -xMax + (i + 0.5) * dx;
+        for (int j = 0; j < nr; j++) {
+            const double rho = (j + 0.5) * dr;
+            E += alcRhoE(xs, rho, vFrac, R, sigma) * 2 * PI * rho * dr * dx;
+        }
+    }
+    return E / (C_LIGHT * C_LIGHT);   // kg (negativo)
+}
+
+// fator de dobra estilo Star Trek: v = w³c
+double warpFactor(double vFrac) { return std::cbrt(std::max(vFrac, 0.0)); }
+
+const WarpDest& warpDest() { return WARP_DESTS[st.warpDestId]; }
+
+Vec3 warpDestPosI(int i) {
+    const WarpDest& d = WARP_DESTS[i];
+    if (d.bodyId >= 0) return BP[d.bodyId];
+    return Vec3(std::cos(d.ang) * d.dist, 0, std::sin(d.ang) * d.dist);
+}
+Vec3 warpDestPos() { return warpDestPosI(st.warpDestId); }
+
+// SOI estimada do farol pela fórmula de Laplace r·(m/M)^(2/5) —
+// Plutão ≈ 0,02 UA, as estrelas sempre >30 UA
+double warpDestSOI(const WarpDest& d) {
+    if (d.bodyId >= 0) return BODIES[d.bodyId].soi;
+    return d.dist * std::pow(std::max(d.mu, 1.0) / MU_SUN, 0.4);
+}
+
+// zona de influência do farol: dentro dela ele vira o primário local
+double primZone(const WarpDest& d) { return std::min(30.0 * AU, warpDestSOI(d)); }
+
+// farol que domina a gravidade local (o de maior aceleração dentro da zona)
+int findBeaconPrim() {
+    int best = -1; double bestA = 0;
+    for (int i = 0; i < N_WARP_DESTS; i++) {
+        const WarpDest& wd = WARP_DESTS[i];
+        if (wd.bodyId >= 0 || wd.mu <= 0) continue;
+        const double dd = st.pos.dist(warpDestPosI(i));
+        if (dd > primZone(wd)) continue;
+        const double a = wd.mu / (dd * dd);
+        if (a > bestA) { bestA = a; best = i; }
+    }
+    return best;
+}
+
+// corpo efetivo para telemetria/elementos — farol sintetizado como Body
+const Body& primBody() {
+    if (st.primBcn < 0) return BODIES[st.primaryId];
+    static Body bcBody;
+    const WarpDest& wd = WARP_DESTS[st.primBcn];
+    const bool star = wd.mu > 1e18;
+    bcBody.id = wd.id; bcBody.nome = wd.nome;
+    bcBody.mu = wd.mu; bcBody.r = wd.rVis;
+    bcBody.a = wd.dist; bcBody.T = 0; bcBody.omega = 0;
+    bcBody.parent = -1; bcBody.rot = 0; bcBody.ang0 = wd.ang;
+    bcBody.solid = false; bcBody.giant = false;
+    bcBody.color = wd.color;
+    bcBody.rho0 = 0; bcBody.H = 0;
+    bcBody.atmo = star ? "plasma estelar" : nullptr;
+    bcBody.eva = "n";
+    bcBody.evaWhy = star ? "fotosfera incineradora" : "sem suporte à EVA";
+    bcBody.temp = nullptr;
+    bcBody.soi = warpDestSOI(wd); bcBody.landAlt = 0;
+    return bcBody;
+}
+Vec3 primPosEff() { return st.primBcn >= 0 ? warpDestPosI(st.primBcn) : BP[st.primaryId]; }
+Vec3 primVelEff() { return st.primBcn >= 0 ? Vec3(0, 0, 0) : BV[st.primaryId]; }
+void relToPrim(Vec3& r, Vec3& v) { r.copy(st.pos).sub(primPosEff()); v.copy(st.vel).sub(primVelEff()); }
+
+double warpRemainingM() { return st.pos.dist(warpDestPos()); }
+
+void warpEngage() {
+    if (st.phase == "pre" || st.phase == "count" || st.phase == "landed" || st.over) {
+        toast("Dobra indisponível agora — decole primeiro", "bad");
+        return;
+    }
+    if (st.warpArrived) { st.warpArrived = false; st.warpDistM = 0; }
+    st.warpDist0 = warpRemainingM();
+    st.warpOn = true;
+    toast(std::string("Bolha engajada — alvo v = ") + std::to_string((int)st.warpVTarget) + "c · " + warpDest().nome, "warn");
+}
+
+void warpDisengage() {
+    st.warpOn = false;
+    toast("Bolha desengatada — decaimento do campo", "warn");
+}
+
+// Avança a dobra. sim = segundos de simulação do frame, dtReal = segundos reais
+// (a rampa de v segue o tempo real como no JS).
+void updateWarp(double sim, double dtReal) {
+    const double goal = st.warpOn ? st.warpVTarget : 0;
+    const double rate = st.warpOn ? 0.6 : 0.9;         // desengate mais rápido
+    st.warpV += (goal - st.warpV) * std::min(1.0, rate * dtReal);
+    if (std::fabs(st.warpV - goal) < 1e-4) st.warpV = goal;
+
+    if (st.warpV > 0 && !st.warpArrived) {
+        // rumo corrigido a cada passo para o destino (concessão de gameplay —
+        // no JS o curso é uma linha reta; aqui o alvo pode estar em órbita)
+        Vec3 to; to.copy(warpDestPos()).sub(st.pos);
+        const double rem = to.len();
+        if (rem > 1) st.warpDir.copy(to).mul(1.0 / rem);
+
+        // chegada — em corpos reais o limiar é proporcional ao raio; em faróis
+        // é a zona de influência (≤30 UA) para a nave já desengatar voando
+        // normal. Em warp de tempo alto um passo cobre ~1e13 m: capar o
+        // deslocamento na borda do limiar para não saltar sobre o destino
+        const WarpDest& d = warpDest();
+        double rArr;
+        if (d.bodyId >= 0) {
+            rArr = std::max(BODIES[d.bodyId].r * 8.0, 2e7);
+        } else {
+            rArr = std::max(d.rVis * 20.0, std::min(30.0 * AU, warpDestSOI(d) * 0.5));
+            // órbita de chegada sempre subluminal (v_circ < 0,3 c)
+            rArr = std::max(rArr, d.mu / (0.3 * C_LIGHT * 0.3 * C_LIGHT) * 1.2);
+        }
+        double ds = st.warpV * C_LIGHT * sim;         // metros (tempo sim)
+        if (rem <= ds + rArr * 0.9) ds = std::max(0.0, rem - rArr * 0.5);
+        st.pos.addScaled(st.warpDir, ds);
+        st.warpDistM += ds;
+        st.warpT += sim;
+
+        if (st.pos.dist(warpDestPos()) <= rArr) {
+            st.warpArrived = true;
+            st.warpOn = false;
+            if (d.bodyId >= 0) {
+                st.vel.copy(BV[d.bodyId]);            // co-move com o corpo
+                st.primaryId = d.bodyId;
+                st.targetId = d.bodyId;
+            } else if (d.mu > 0) {
+                // inserção orbital: velocidade circular no raio de chegada,
+                // tangente no plano eclíptico — antes a nave parava em vel=0
+                // e despencava no poço, saindo estilingada pelo centro
+                Vec3 u; u.copy(warpDestPos()).sub(st.pos);
+                const double rr = std::max(1.0, u.len()); u.mul(1.0 / rr);
+                const double vc = std::sqrt(d.mu / rr);
+                st.vel.set(-u.z * vc, 0, u.x * vc);
+                st.primBcn = st.warpDestId;
+                if (phaseIs({ "cruise","escape","tWait","tBurn" })) setPhase("orbit");
+                char ob[160];
+                std::snprintf(ob, sizeof ob, "Órbita circular a %.1f UA — %s", rr / AU, d.nome);
+                toast(ob, "warn");
+            } else {
+                st.vel.set(0, 0, 0);                  // farol: para no espaço
+            }
+            toast(std::string("Destino alcançado: ") + d.nome, "warn");
+        }
+    }
+
+    // energia exótica ∝ v² → zero inativa; recalcula quando v estabiliza
+    if (st.warpV < 0.005) st.exoticKg = 0;
+    else if (st.warpOn && std::fabs(st.warpV - st.warpVTarget) < 0.5
+             && std::fabs(st.warpV - st._exKey) > 0.01) {
+        st._exKey = st.warpV;
+        st.exoticKg = alcExoticKg(st.warpR, 4.0 / st.warpShellM, st.warpV);
+    }
 }

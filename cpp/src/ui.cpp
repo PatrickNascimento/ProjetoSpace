@@ -7,6 +7,7 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <cmath>
@@ -23,16 +24,27 @@
 #pragma comment(lib, "ole32.lib")
 
 bool uiMap = false;
+bool uiWarp = false;                                   // painel DOBRA
+// v alvo do motor de dobra (frações de c) — presets do painel
+static const int N_WARP_VSTEPS = 13;
+static const double WARP_VSTEPS[13] = { 0.2, 0.5, 0.9, 1, 2, 5, 10, 50, 200, 1000, 10000, 50000, 100000 };
 bool uiFullscreen = false;                 // janela cobrindo a tela (arte full)
 bool uiSplash = true;                      // tela de abertura
 bool uiStartReq = false;                   // main: entrar em tela cheia
 static double g_splashOut = -1;            // instante do clique (transição de saída)
 static float g_mouseX = -9999, g_mouseY = -9999;
+static float g_destScr = 0;                                   // scroll da lista de destinos do menu
+static float g_destView[4] = { 0, 0, 0, 0 };                  // viewport da lista (hit-test da roda)
 bool uiPause = false;                      // menu do ESC (pausa a simulação)
 bool uiQuitReq = false;                    // main: fechar o jogo
 static bool g_cpInfo = false;              // painel INFO no vidro da cabine
 static int g_dragAct = 0;                  // slider sendo arrastado (0 = nenhum)
 static D2D1_RECT_F g_dragR = {};
+static float g_dragOX = 0, g_dragOY = 0;   // offset do ponto de agarre (painel flutuante)
+// painel DOBRA flutuante — posição arrastável; -1e9 = ainda não posicionado (centra)
+static float g_wpx = -1e9f, g_wpy = -1e9f;
+static bool  g_wtele = false;              // telemetria expandida (oculta por padrão)
+static D2D1_RECT_F g_wPanR = {};           // retângulo atual do painel p/ engolir cliques
 
 // configuração do menu inicial
 const char* uiMat = "al";
@@ -56,6 +68,7 @@ static int W = 1600, H = 900;
 static void txt(IDWriteTextFormat* f, const std::wstring& s, float x, float y, float w, float h, ID2D1Brush* b);
 static float hsh(unsigned n);
 static std::string fmtKmJ(double m);
+static std::string fmtDistW(double m);   // distância p/ dobra (al/UA/km)
 static float txtW(IDWriteTextFormat* f, const std::wstring& s);
 
 // ---------- botões clicáveis ----------
@@ -68,13 +81,19 @@ enum Act {
     A_FUEL,                             // toggle combustível infinito
     A_CREW_D, A_CREW_I, A_FUEL_D, A_FUEL_I, A_O2_D, A_O2_I,
     A_START,                            // botão da tela de abertura
-    A_QUIT, A_RESUME,                   // menu do ESC
+    A_QUIT, A_RESUME, A_RESET,          // menu do ESC
     A_PAUSE,                            // ✕ da abertura — abre o menu
     A_ORBITS,                           // toggle linhas orbitais
     A_THRS,                             // slider do acelerador (arrastável)
     A_CUT, A_SASTOG, A_CPINFO,
     A_MUS_P, A_MUS_N, A_MUS_T,          // pílula de música: ◂ ▸ ⏸
     A_MUS_V,                            // trilho do volume (arrastável)
+    A_WPANEL,                           // botão DOBRA — abre/fecha o painel
+    A_WENG,                             // engatar/desengatar a bolha
+    A_WDRAG,                            // barra de título do painel (arrastável)
+    A_WTELE,                            // expande/recolhe a telemetria do painel
+    A_WDEST0 = 600,                     // A_WDEST0+i = destino de dobra i
+    A_WV0 = 620,                        // A_WV0+i = v alvo i (WARP_VSTEPS)
     A_BURN0 = 400,                      // A_BURN0+i = modo de queima i (pro/retro/radIn/radOut/free)
     A_SASM0 = 500,                      // A_SASM0+i = modo do SAS i
     // faixas indexadas — espaçadas p/ não colidir com as ações acima
@@ -290,9 +309,8 @@ static bool hitRect(const D2D1_RECT_F& a, const D2D1_RECT_F& b) {
 
 // ---------- navball ----------
 static void drawNavball(float cx, float cy, float R) {
-    const Body& prim = BODIES[st.primaryId];
-    const Vec3& r = relTo_r(st.primaryId);
-    const Vec3& v = relTo_v(st.primaryId);
+    const Body& prim = primBody();
+    Vec3 r, v; relToPrim(r, v);
     d2->FillEllipse({ { cx, cy }, R, R }, bPanel);
     ring(cx, cy, R, bBorder, 1.2f);
     // "horizonte": referencial local — radial para cima (topo do círculo)
@@ -327,22 +345,24 @@ static void drawMap() {
     txt(fMonoS, L"[M] fechar", mL + mW - 96, mT + 16, 90, 16, bDim);
 
     const int prim = st.primaryId;
+    const Vec3 pp = primPosEff();        // centro: corpo primário ou farol
     // escala: caber a órbita mais distante entre filhos do primário e a nave
-    double maxD = std::fabs(st.pos.x - BP[prim].x) + std::fabs(st.pos.z - BP[prim].z);
-    maxD = std::hypot(st.pos.x - BP[prim].x, st.pos.z - BP[prim].z);
+    double maxD = std::fabs(st.pos.x - pp.x) + std::fabs(st.pos.z - pp.z);
+    maxD = std::hypot(st.pos.x - pp.x, st.pos.z - pp.z);
     for (int i = 0; i < 10; i++)
-        if (BODIES[i].parent == prim) maxD = std::max(maxD, BODIES[i].a * 1.08);
-    if (st.targetId >= 0 && BODIES[st.targetId].parent == prim)
+        if (st.primBcn < 0 && BODIES[i].parent == prim) maxD = std::max(maxD, BODIES[i].a * 1.08);
+    if (st.targetId >= 0 && st.primBcn < 0 && BODIES[st.targetId].parent == prim)
         maxD = std::max(maxD, BODIES[st.targetId].a * 1.08);
     if (prim != 0) maxD = std::max(maxD, BODIES[prim].soi != HUGE_VAL ? BODIES[prim].soi * 1.05 : maxD);
+    if (st.primBcn >= 0) maxD = std::max(maxD, WARP_DESTS[st.primBcn].rVis * 8);
     if (maxD < 1) maxD = 1;
     const double scl = std::min(mW, mB - mT - 70) * 0.47 / maxD;
-    auto px = [&](double wx) { return (float)(cx + (wx - BP[prim].x) * scl); };
-    auto py = [&](double wz) { return (float)(cy + (wz - BP[prim].z) * scl); };
+    auto px = [&](double wx) { return (float)(cx + (wx - pp.x) * scl); };
+    auto py = [&](double wz) { return (float)(cy + (wz - pp.z) * scl); };
 
     // órbitas dos filhos do primário
     for (int i = 0; i < 10; i++) {
-        if (BODIES[i].parent != prim) continue;
+        if (st.primBcn >= 0 || BODIES[i].parent != prim) continue;
         // pontilhada e suave, como as órbitas da cena 3D
         static ID2D1StrokeStyle* dots = nullptr;
         if (!dots) {
@@ -353,9 +373,14 @@ static void drawMap() {
         const float rr = (float)(BODIES[i].a * scl);
         d2->DrawEllipse({ { cx, cy }, rr, rr }, bDim, 1.3f, dots);
     }
-    // corpos
+    // corpos (ou o farol no centro, quando ele é o primário local)
+    if (st.primBcn >= 0) {
+        const WarpDest& wd = WARP_DESTS[st.primBcn];
+        dot(cx, cy, std::max(3.f, (float)(wd.rVis * scl)), bCyan);
+        txt(fMonoS, w8(wd.nome), cx + 8, cy - 7, 120, 14, bDim);
+    }
     for (int i = 0; i < 10; i++) {
-        if (BODIES[i].parent != prim && i != prim) continue;
+        if (st.primBcn >= 0 || (BODIES[i].parent != prim && i != prim)) continue;
         const Body& b = BODIES[i];
         const float bx = i == prim ? cx : px(BP[i].x), by = i == prim ? cy : py(BP[i].z);
         const float br = std::max(3.f, (float)(b.r * scl));
@@ -376,7 +401,7 @@ static void drawMap() {
             line(x1, y1, x2, y2, bCyan, 1);
         }
     }
-    txt(fMonoS, w8(std::string("Referência: ") + BODIES[prim].nome + "   escala " + fmtKm(maxD)),
+    txt(fMonoS, w8(std::string("Referência: ") + primBody().nome + "   escala " + fmtKm(maxD)),
         mL + 18, mB - 24, 500, 16, bDim);
 }
 
@@ -395,13 +420,32 @@ static std::string fmtVel(double ms) {
     else snprintf(b, sizeof b, "%.0f m/s", ms);
     return b;
 }
+// velocidade efetiva de aproximação ao alvo (m/s) — "a velocidade real que a
+// nave teria se não estivesse em dobra": quanto a distância nave↔alvo encolhe
+// por segundo = vel. relativa projetada no rumo do alvo + deslocamento da bolha
+static double warpAppSpeed() {
+    Vec3 to, tv(0, 0, 0);
+    if (st.selIsWarp && warpDest().bodyId < 0) to = warpDestPos() - st.pos;
+    else { to = BP[st.targetId] - st.pos; tv = BV[st.targetId]; }
+    const double d = to.len();
+    if (d < 1) return 0;
+    const Vec3 u = to.normed();
+    return st.vel.dot(u) - tv.dot(u) + st.warpV * C_LIGHT * st.warpDir.dot(u);
+}
+static std::string fmtAppV(double ms) {
+    char b[96];
+    if (ms >= 1e7) snprintf(b, sizeof b, "%.3g km/s  (%.3gc)", ms / 1e3, ms / C_LIGHT);
+    else snprintf(b, sizeof b, "%s", fmtVel(ms).c_str());
+    return b;
+}
 static std::string warnText(const Orb& el, const Body& prim) {
     static const char* QUIET[] = { "pre", "landed", "count", "ascent", "coastApo", "circ", "deorbit", "descent" };
     if (st.over) return "";
     for (auto q : QUIET) if (st.phase == q) return "";
     if (trajHit.on) {
         char b[128];
-        snprintf(b, sizeof b, "IMPACTO PREVISTO — %s em T-%s", BODIES[trajHit.id].nome, fmtT(trajHit.t).c_str());
+        snprintf(b, sizeof b, "IMPACTO PREVISTO — %s em T-%s",
+            trajHit.bcn >= 0 ? WARP_DESTS[trajHit.bcn].nome : BODIES[trajHit.id].nome, fmtT(trajHit.t).c_str());
         return b;
     }
     if (el.bound && el.rp < prim.r) return "ÓRBITA INTERSEPTA A SUPERFÍCIE";
@@ -480,6 +524,76 @@ static void drawDust(float cx, float cy, float maxR, float tt, float fade, float
     }
 }
 
+// ---------- túnel de dobra na cabine — port do ForwardView (DobraEspacial) ----------
+// estrelas em túnel convergindo ao ponto de fuga (direção da bolha), com
+// aberração (compress), glow central e anel tracejado da parede — tudo com
+// alfa baixo para o HUD continuar legível por cima
+static void drawWarpTunnel() {
+    struct WS { float th, a, z, s; int c; };
+    static WS wst[240]; static bool wstInit = false;
+    static const float COLS[5][3] = {
+        { 0.81f, 0.90f, 1.f }, { 1, 1, 1 }, { 1, 0.95f, 0.81f }, { 1, 0.85f, 0.63f }, { 0.62f, 0.76f, 1.f }
+    };
+    auto ur = [] { return rand() / (float)RAND_MAX; };
+    if (!wstInit) {
+        wstInit = true;
+        for (auto& s : wst) {
+            s.th = 0.04f + powf(ur(), 1.6f) * 0.95f;
+            s.a = ur() * 6.2832f;
+            s.z = 0.06f + ur() * 0.95f;
+            s.c = (int)(ur() * 5);
+            s.s = 0.6f + ur() * 1.4f;
+        }
+    }
+    // ponto de fuga = direção da bolha projetada no vidro; atrás da câmera → centro
+    float pcx = W * 0.5f, pcy = H * 0.44f;
+    {
+        float sx, sy;
+        if (gfxProject((st.pos.x + st.warpDir.x * 1e8) * SC, 0, (st.pos.z + st.warpDir.z * 1e8) * SC, &sx, &sy)) {
+            pcx = std::max(W * 0.15f, std::min(W * 0.85f, sx));
+            pcy = std::max(H * 0.10f, std::min(H * 0.80f, sy));
+        }
+    }
+    const float focal = std::min((float)W, (float)H) * 0.62f;
+    const float v = (float)st.warpV;
+    const float compress = 1.f / (1.f + v * 0.18f);          // aberração do JS
+    const float sweep = 0.02f + 2.2f * (v / (v + 4.f));
+    const float dz = sweep * (float)uiDt * 60.f * 0.016f;
+
+    // glow central à frente — elipses concêntricas de alfa baixo
+    const float glow = std::min(0.5f, v * 0.02f);
+    for (int g = 5; g >= 1; g--) {
+        const float rr = focal * 0.5f * g / 5.f;
+        bFx->SetColor({ 0.55f, 0.75f, 1.f, glow * 0.14f });
+        d2->FillEllipse({ { pcx, pcy }, rr, rr * 0.75f }, bFx);
+    }
+    for (auto& s : wst) {
+        s.z -= dz * (1.05f - s.th * 0.4f);
+        if (s.z <= 0.045f) {
+            s.th = 0.04f + powf(ur(), 1.6f) * 0.95f;
+            s.a = ur() * 6.2832f; s.z = 1.f; s.c = (int)(ur() * 5);
+        }
+        const float th = s.th * compress;
+        const float r1 = tanf(th) * focal / s.z;
+        const float r0 = tanf(th) * focal / (s.z + dz * 8.f);
+        const float x1 = pcx + cosf(s.a) * r1, y1 = pcy + sinf(s.a) * r1;
+        const float x0 = pcx + cosf(s.a) * r0, y0 = pcy + sinf(s.a) * r0;
+        const float bright = std::min(1.f, 1.15f - s.z) * 0.7f;
+        if (bright <= 0.02f) continue;
+        const auto& cc = COLS[s.c];
+        bFx->SetColor({ cc[0], cc[1], cc[2], bright });
+        d2->DrawLine({ x0, y0 }, { x1, y1 }, bFx, s.s * std::min(1.f, 1.3f - s.z));
+    }
+    // anel tracejado da parede da bolha — referência constante (como no JS)
+    const float rb = std::min((float)W, (float)H) * 0.36f;
+    bFx->SetColor({ 0.35f, 0.67f, 1.f, 0.3f });
+    for (int i = 0; i < 48; i += 2) {
+        const float a0 = i / 48.f * 6.2832f, a1 = (i + 1) / 48.f * 6.2832f;
+        d2->DrawLine({ pcx + cosf(a0) * rb, pcy + sinf(a0) * rb },
+                     { pcx + cosf(a1) * rb, pcy + sinf(a1) * rb }, bFx, 1.4f);
+    }
+}
+
 // ---------- HUD do vidro (espelho do drawHUD do JS) ----------
 static void drawGlassHUD(const Vec3& relR, const Vec3& relV, double alt,
                          float sL, float sT, float sW, float sH, bool fsMode) {
@@ -492,12 +606,13 @@ static void drawGlassHUD(const Vec3& relR, const Vec3& relV, double alt,
     const float GC = (GT + GB) / 2;
     const float CX = W * 0.5f;
     // cores do canvas: CY rgba(110,231,255,.8) · GR rgba(126,240,200,.9) · AM rgba(255,179,71,.9)
-    static ID2D1SolidColorBrush* cCY = nullptr, * cGR = nullptr, * cAM = nullptr, * cCYd = nullptr;
+    static ID2D1SolidColorBrush* cCY = nullptr, * cGR = nullptr, * cAM = nullptr, * cCYd = nullptr, * cMG = nullptr;
     if (!cCY) {
         d2->CreateSolidColorBrush({ 0.431f, 0.906f, 1.f, 0.8f }, &cCY);
         d2->CreateSolidColorBrush({ 0.494f, 0.941f, 0.784f, 0.9f }, &cGR);
         d2->CreateSolidColorBrush({ 1.f, 0.702f, 0.278f, 0.9f }, &cAM);
         d2->CreateSolidColorBrush({ 0.431f, 0.906f, 1.f, 0.55f }, &cCYd);
+        d2->CreateSolidColorBrush({ 1.f, 0.55f, 0.85f, 0.9f }, &cMG);
     }
     // fillText(texto, x, y) do canvas: centrado em x, linha de base em y (11px)
     auto label = [&](const std::string& t, float x, float yBase, ID2D1Brush* b) {
@@ -531,12 +646,11 @@ static void drawGlassHUD(const Vec3& relR, const Vec3& relV, double alt,
     }
     // marcador de corpo — seta flutuante ~50 km acima da superfície (na direção
     // da nave); some quando o corpo já ocupa o vidro — você já está vendo ele
-    auto bodyMark = [&](int id, ID2D1Brush* col, const std::wstring& txt) {
-        const Body& b = BODIES[id];
-        const double dC = st.pos.dist(BP[id]);
-        if (b.r / std::max(1.0, dC) > 0.26) return;          // raio aparente >~15°
-        const Vec3 mk = Vec3().copy(BP[id]).add(
-            Vec3().copy(st.pos).sub(BP[id]).normed().mul(b.r + 5e4));
+    auto bodyMark = [&](const Vec3& cpos, double r, ID2D1Brush* col, const std::wstring& txt) {
+        const double dC = st.pos.dist(cpos);
+        if (r / std::max(1.0, dC) > 0.26) return;            // raio aparente >~15°
+        const Vec3 mk = Vec3().copy(cpos).add(
+            Vec3().copy(st.pos).sub(cpos).normed().mul(r + 5e4));
         float sx, sy;
         if (!gfxProject(mk.x * SC, 0, mk.z * SC, &sx, &sy)) return;
         const float px = std::max(GL + 70, std::min(GR_ - 70, sx));
@@ -549,13 +663,24 @@ static void drawGlassHUD(const Vec3& relR, const Vec3& relV, double alt,
         ring(px, py, 3.2f, col, 1.2f);                       // ponto na superfície
         if (!txt.empty()) txtS(txt, px - 150, py + 10, 300, 14, 11, false, 1, col);
     };
-    // marcador do alvo — seta âmbar com nome e distância
-    if (st.targetId >= 0 && st.targetId != st.primaryId) {
+    // marcador do alvo — seta âmbar com nome e distância; suprimido quando o
+    // alvo marcado é um farol de dobra (o marcador DOBRA passa a ser o alvo)
+    if (st.targetId >= 0 && st.targetId != st.primaryId && !(st.selIsWarp && warpDest().bodyId < 0)) {
         const double dT = std::max(0.0, st.pos.dist(BP[st.targetId]) - BODIES[st.targetId].r);
-        bodyMark(st.targetId, cAM, up(BODIES[st.targetId].nome) + L" " + w8(fmtKmJ(dT)));
+        bodyMark(BP[st.targetId], BODIES[st.targetId].r, cAM, up(BODIES[st.targetId].nome) + L" " + w8(fmtKmJ(dT)));
     }
     // marcador do primário — seta ciano
-    if (st.primaryId != 0) bodyMark(st.primaryId, cCY, up(BODIES[st.primaryId].nome));
+    if (st.primaryId != 0) bodyMark(BP[st.primaryId], BODIES[st.primaryId].r, cCY, up(BODIES[st.primaryId].nome));
+    // marcador do destino de dobra — faróis fora de BODIES (estrelas, Plutão);
+    // magenta p/ não confundir com alvo (âmbar) nem primário (ciano)
+    {
+        const WarpDest& wd = warpDest();
+        if (wd.bodyId < 0 && st.selIsWarp) {
+            const Vec3 dp = warpDestPos();
+            const double dd = std::max(0.0, st.pos.dist(dp) - wd.rVis);
+            bodyMark(dp, wd.rVis, cMG, up(std::string("DOBRA ") + wd.nome) + L" " + w8(fmtDistW(dd)));
+        }
+    }
     // fita de rumo — ângulo da proa no plano da eclíptica
     {
         float cd[3]; gfxCamDir(cd);
@@ -583,6 +708,20 @@ static void drawGlassHUD(const Vec3& relR, const Vec3& relV, double alt,
     label(fmtVel(relV.len()), GL + 102, GC + 4, cGR);
     label("ALT", GR_ - 102, GC - 78, cGR);
     label(st.phase == "landed" ? "superfície" : fmtKmJ(std::max(0.0, alt)), GR_ - 102, GC + 4, cGR);
+    // velocidade de navegação em dobra — leitura grande sob a fita de rumo,
+    // igual à do painel de telemetria fora da cabine; a segunda linha mostra
+    // a velocidade efetiva de aproximação ao alvo ("v real sem a bolha")
+    if (st.warpV > 0.005) {
+        char wb[64], vb[64];
+        snprintf(wb, sizeof wb, "DOBRA %.3gc  w=%.2f", st.warpV, warpFactor(st.warpV));
+        snprintf(vb, sizeof vb, "≈ %s", fmtAppV(warpAppSpeed()).c_str());
+        const float bw2 = 216;
+        bFx->SetColor({ 0.039f, 0.063f, 0.102f, 0.55f });
+        d2->FillRectangle({ CX - bw2 / 2, GT + 34, CX + bw2 / 2, GT + 72 }, bFx);
+        d2->DrawRectangle({ CX - bw2 / 2, GT + 34, CX + bw2 / 2, GT + 72 }, cMG, 1.2f);
+        label(wb, CX, GT + 50, cMG);
+        label(vb, CX, GT + 68, cMG);
+    }
 }
 
 // topo do vidro da cabine na tela (arte recortada ou full, centrada)
@@ -629,7 +768,8 @@ static void drawCockpit(const Vec3& relR, const Vec3& relV, const Orb& el, doubl
         // ritmo: suave em costa, acelera com o motor e com o warp
         const double rate = 0.35 + 1.6 * st.thrCmd + 0.22 * std::log10(std::max(1.0, st.warp));
         ph += dtu * rate * (ahead || relV.lenSq() <= 1 ? 1 : -1);   // de ré, a poeira converge
-        drawDust(cx, cy, sqrtf(sW * sW + sH * sH) * 0.6f, (float)ph + 40, 0.55f,
+        if (st.warpV > 0.01) drawWarpTunnel();        // túnel da dobra no vidro
+        else drawDust(cx, cy, sqrtf(sW * sW + sH * sH) * 0.6f, (float)ph + 40, 0.55f,
             (float)(0.02 * st.thrCmd), 170);
     }
 
@@ -683,14 +823,20 @@ static void drawCockpit(const Vec3& relR, const Vec3& relV, const Orb& el, doubl
         const float pad = 0.4f * vw + 3 * k;
         const Body& tgt = BODIES[st.targetId];
         const double dT = st.pos.dist(BP[st.targetId]);
+        // farol de dobra marcado como alvo substitui as infos de alvo
+        const bool wBc = st.selIsWarp && warpDest().bodyId < 0;
+        const std::string alvoN = wBc ? warpDest().nome : tgt.nome;
+        const std::string alvoD = wBc
+            ? fmtDistW(std::max(0.0, st.pos.dist(warpDestPos()) - warpDest().rVis))
+            : fmtKmJ(std::max(0.0, dT - tgt.r));
         static const char* SASP[] = { "SEGURAR", "PRÓ-GRADE", "RETRÓGRADO", "RADIAL ↓", "RADIAL ↑", "ALVO" };
         static const char* SASK[] = { "hold", "pro", "retro", "radin", "radout", "tgt" };
         const char* sasT = "OFF";
         if (st.sas) { sasT = "SEGURAR"; for (int i = 0; i < 6; i++) if (st.sasMode == SASK[i]) sasT = SASP[i]; }
         struct Row { const wchar_t* k; std::string v; };
         const Row rows[8] = {
-            { L"ALVO", tgt.nome },
-            { L"DISTÂNCIA", fmtKmJ(std::max(0.0, dT - tgt.r)) },
+            { L"ALVO", alvoN },
+            { L"DISTÂNCIA", alvoD },
             { L"TERRA", fmtKmJ(std::max(0.0, st.pos.dist(BP[3]) - BODIES[3].r)) },
             { L"CHEGADA", eta },
             { L"FASE", phasePt(st.phase) },
@@ -759,7 +905,7 @@ static void drawCockpit(const Vec3& relR, const Vec3& relV, const Orb& el, doubl
 
     // ---- aviso no topo do vidro (#cp-warn: top 9.5% do palco) ----
     {
-        const std::string wt = warnText(el, BODIES[st.primaryId]);
+        const std::string wt = warnText(el, primBody());
         std::wstring wtxt;
         if (!wt.empty()) wtxt = w8("⚠ " + wt);
         else if (st.aligning) {
@@ -781,7 +927,7 @@ static void drawCockpit(const Vec3& relR, const Vec3& relV, const Orb& el, doubl
         txtS(g_cpInfo ? L"INFO ◂" : L"INFO ▸", bx, by, bw, bh, 0.65f * vw, true, 1, cVal);
         btn(bx, by, bw, bh, A_CPINFO);
         if (g_cpInfo) {
-            const Body& p2 = BODIES[st.primaryId];
+            const Body& p2 = primBody();
             const float pw = 0.175f * sW, f = 0.62f * vw, lh = f * 1.8f;
             const float px = GRt - 0.015f * sW - pw, py = sT + sH * 0.17f;
             const float ph = lh * 7 + 0.8f * vw + 14;
@@ -907,6 +1053,167 @@ static void drawControls() {
     }
 }
 
+// ---------- painel DOBRA — motor de Alcubierre ----------
+// formatadores portados de DobraEspacial/js/physics.js
+static std::string fmtDistW(double m) {
+    const double a = std::fabs(m);
+    char b[64];
+    if (a >= LY_M * 0.01) snprintf(b, sizeof b, "%.3g al", m / LY_M);
+    else if (a >= 1.5e11) snprintf(b, sizeof b, "%.3g UA", m / AU);
+    else if (a >= 1e6)    snprintf(b, sizeof b, "%.4g km", m / 1e3);
+    else                  snprintf(b, sizeof b, "%.4g m", m);
+    return b;
+}
+static std::string fmtMassW(double kg) {
+    const double a = std::fabs(kg);
+    char b[64];
+    if (a >= 1.98847e30 * 0.1)   snprintf(b, sizeof b, "%.3g M☉", kg / 1.98847e30);
+    else if (a >= 1.89813e27 * 0.1) snprintf(b, sizeof b, "%.3g M♃", kg / 1.89813e27);
+    else if (a >= 5.9722e24 * 0.1)  snprintf(b, sizeof b, "%.3g M⊕", kg / 5.9722e24);
+    else                          snprintf(b, sizeof b, "%.3g kg", kg);
+    return b;
+}
+static std::string fmtTimeW(double s) {
+    if (!std::isfinite(s)) return "∞";
+    const double a = std::fabs(s);
+    char b[64];
+    if (a < 60) snprintf(b, sizeof b, "%.1f s", s);
+    else if (a < 3600) snprintf(b, sizeof b, "%d min %d s", (int)(s / 60), (int)fmod(s, 60));
+    else if (a < 86400) snprintf(b, sizeof b, "%d h %d min", (int)(s / 3600), (int)fmod(s, 3600) / 60);
+    else if (a < 31557600.0 * 100) snprintf(b, sizeof b, "%d d %d h", (int)(s / 86400), (int)fmod(s, 86400) / 3600);
+    else snprintf(b, sizeof b, "%.3g anos", s / 31557600.0);
+    return b;
+}
+
+// a bolha pode ser engatada agora? — critério único do botão e do painel:
+// rota de dobra válida + fase que permite voo
+static bool warpCanEngage() {
+    const bool wSel = st.selIsWarp && warpDest().bodyId < 0;
+    const bool wRoute = wSel || (st.targetId >= 0 && warpDest().bodyId == st.targetId);
+    return wRoute && !(st.phase == "pre" || st.phase == "count" || st.phase == "landed" || st.over);
+}
+
+// cometa de luz correndo pelo contorno do botão — mesmo efeito do INICIAR
+// MISSÃO da abertura, em versão compacta para botões da barra
+static void glowBorder(float bx, float by, float bw, float bh) {
+    const float per = 2 * (bw + bh);
+    const float head = fmodf((float)uiClock * 90.f, per);
+    for (int i = 0; i < 14; i++) {
+        float q = head - i * (per / 14.f); if (q < 0) q += per;
+        float x, y;
+        if (q < bw) { x = bx + q; y = by; }
+        else if (q < bw + bh) { x = bx + bw; y = by + (q - bw); }
+        else if (q < 2 * bw + bh) { x = bx + bw - (q - bw - bh); y = by + bh; }
+        else { x = bx; y = by + bh - (q - 2 * bw - bh); }
+        const float a = 1 - i / 14.f;
+        bFx->SetColor({ 0.75f, 0.96f, 1.f, a * a * 0.95f });
+        d2->FillEllipse({ { x, y }, 1.1f + 1.7f * a, 1.1f + 1.7f * a }, bFx);
+    }
+}
+
+static void drawWarpPanel() {
+    const float pw = 400;
+    // posição flutuante — primeira abertura centraliza; depois o usuário
+    // arrasta pela barra de título para onde quiser
+    if (g_wpx < -1e8f) { g_wpx = W * 0.5f - pw / 2; g_wpy = H * 0.5f - 290;
+        if (getenv("SPACE_WTELE")) g_wtele = true; }   // debug: abre expandido
+    const float ph = g_wtele ? 592.f : 285.f;
+    const float px = std::max(8.f, std::min(g_wpx, W - pw - 8));
+    const float py = std::max(8.f, std::min(g_wpy, H - ph - 8));
+    g_wpx = px; g_wpy = py;
+    g_wPanR = { px, py, px + pw, py + ph };
+    float y = py + 14;
+    panel(px, py, pw, ph);
+    txt(fTitle, L"MOTOR DE DOBRA", px + 16, y, 240, 20, bCyan);
+    txt(fMonoS, L"métrica de Alcubierre (1994)", px + 16, y + 20, 260, 14, bDim);
+    btnDraw(px + pw - 70, py + 12, 26, 24, g_wtele ? L"▾" : L"▸", g_wtele, true, bCyan); // expandir telemetria
+    btn(px + pw - 70, py + 12, 26, 24, A_WTELE);
+    btnDraw(px + pw - 40, py + 12, 26, 24, L"✕", false, true, bRed);   // botão fechar
+    btn(px + pw - 40, py + 12, 26, 24, A_WPANEL);
+    btn(px + 4, py + 4, pw - 84, 40, A_WDRAG);                        // barra de título arrastável
+    y += 44;
+
+    // destino = o alvo marcado na página inicial — aqui só leitura
+    const bool wSel = st.selIsWarp && warpDest().bodyId < 0;
+    const bool wRoute = wSel || (st.targetId >= 0 && warpDest().bodyId == st.targetId);
+    txt(fMonoS, L"DESTINO", px + 16, y, 200, 14, bLabel); y += 18;
+    {
+        char db[128];
+        if (wSel) snprintf(db, sizeof db, "%s  —  %s", warpDest().nome, fmtDistW(warpRemainingM()).c_str());
+        else if (st.targetId >= 0) snprintf(db, sizeof db, "%s  —  %s", BODIES[st.targetId].nome,
+            fmtKmJ(std::max(0.0, st.pos.dist(BP[st.targetId]) - BODIES[st.targetId].r)).c_str());
+        else snprintf(db, sizeof db, "—");
+        txt(fMono, w8(db), px + 16, y, pw - 32, 16, bAmber); y += 18;
+        if (wSel) { txt(fMonoS, w8(warpDest().note), px + 16, y, pw - 32, 14, bDim); y += 16; }
+        txt(fMonoS, wRoute ? L"o alvo se escolhe na página inicial (lista de destinos)"
+                           : L"este alvo não tem rota de dobra — escolha outro na página inicial",
+            px + 16, y, pw - 32, 14, wRoute ? bDim : bAmber); y += 22;
+    }
+
+    txt(fMonoS, L"VELOCIDADE ALVO (×c)", px + 16, y, 240, 14, bLabel); y += 18;
+    const float bw5 = (pw - 32 - 16) / 5;
+    for (int i = 0; i < N_WARP_VSTEPS; i++) {
+        const float bx = px + 16 + (i % 5) * (bw5 + 4), by = y + (i / 5) * 25;
+        char vs[16];
+        if (WARP_VSTEPS[i] >= 1000) snprintf(vs, 16, "%gk", WARP_VSTEPS[i] / 1000);
+        else snprintf(vs, 16, "%g", WARP_VSTEPS[i]);
+        btnDraw(bx, by, bw5, 21, w8(vs).c_str(), std::fabs(st.warpVTarget - WARP_VSTEPS[i]) < 1e-9, true, bGreen);
+        btn(bx, by, bw5, 21, A_WV0 + i);
+    }
+    y += 3 * 25 + 6;
+
+    const bool canEng = warpCanEngage();
+    btnDraw(px + 16, y, pw - 32, 30, st.warpOn ? L"DESENGATAR DOBRA" : L"ENGATAR DOBRA",
+            st.warpOn, canEng, st.warpOn ? bRed : bAmber);
+    if (canEng) btn(px + 16, y, pw - 32, 30, A_WENG);
+    y += 40;
+
+    // telemetria fica recolhida por padrão — expande pelo botão ▸ no título
+    if (!g_wtele) return;
+
+    txt(fMonoS, L"TELEMETRIA", px + 16, y, 200, 14, bLabel); y += 17;
+    {
+        const double rem = warpRemainingM();
+        const double eta = st.warpV > 1e-6 ? rem / (st.warpV * C_LIGHT) : HUGE_VAL;
+        const double prog = st.warpDist0 > 0 ? std::min(1.0, st.warpDistM / st.warpDist0) : 0;
+        char vb[96];
+        auto row = [&](const wchar_t* k, const std::string& v, ID2D1Brush* b = bWhite) {
+            txt(fMonoS, k, px + 16, y, 150, 14, bDim);
+            txt(fMonoS, w8(v), px + 170, y, pw - 186, 14, b);
+            y += 15;
+        };
+        snprintf(vb, 96, "%.3gc   (fator w = %.2f)", st.warpV, warpFactor(st.warpV));
+        row(L"v da bolha", vb, st.warpOn ? bCyan : bWhite);
+        snprintf(vb, 96, "%s", fmtAppV(warpAppSpeed()).c_str());
+        row(L"v efetiva p/ alvo", vb, st.warpOn ? bCyan : bWhite);
+        snprintf(vb, 96, "%s   %.1f%%", fmtDistW(st.warpDistM).c_str(), prog * 100);
+        row(L"percorrido", vb);
+        row(L"restante", fmtDistW(rem));
+        snprintf(vb, 96, "%s", st.warpV > 1e-6 ? fmtTimeW(eta).c_str() : "—");
+        row(L"ETA", vb);
+        row(L"t voo (τ = t)", fmtTimeW(st.warpT));
+        row(L"energia exótica", st.exoticKg ? fmtMassW(st.exoticKg) : "—",
+            st.exoticKg < 0 ? bOrange : bWhite);
+    }
+    y += 8;
+
+    txt(fMonoS, L"AVISOS", px + 16, y, 200, 14, bLabel); y += 16;
+    // buildWarnings() portado de js/data.js — cada aviso recebe altura real
+    // (as linhas longas quebram em duas e não se sobrepõem)
+    auto warn = [&](const wchar_t* s, ID2D1Brush* b, int lines = 1) {
+        txt(fMonoS, s, px + 16, y, pw - 32, 14.f * lines, b); y += 14 * lines;
+    };
+    if (st.warpOn) {
+        if (st.warpV >= 1)  warn(L"• v ≥ c — parede frontal causalmente desconectada (horizonte)", bAmber, 2);
+        if (st.warpV >= 10) warn(L"• fótons blueshiftados na parede — emissão extrema no desengate", bAmber, 2);
+        if (st.warpV > 0 && std::fabs(st.exoticKg) > 1e26) warn(L"• matéria exótica requerida > massa de planetas", bDim);
+        if (st.warpV > 0 && st.warpV < 1) warn(L"• regime subluminal — energia negativa, sem horizonte", bDim, 2);
+    } else {
+        warn(L"• bolha inativa — nave em repouso relativo ao espaço local", bDim, 2);
+    }
+    warn(L"• trajetórias de dobra permitem curvas temporais fechadas — problema em aberto", bDim, 2);
+}
+
 // ---------- barra de ações (botões contextuais) ----------
 static void drawActionBar() {
     if (st.phase == "pre" || st.phase == "count") return;
@@ -926,6 +1233,11 @@ static void drawActionBar() {
     B(L"EVA", st.uiEva, st.eva, A_EVA);
     B(L"CABINE", true, st.cockpit, A_COCKPIT);
     B(L"MAPA", true, uiMap, A_MAP);
+    B(L"DOBRA", true, uiWarp, A_WPANEL);
+    // bolha pronta para engatar → cometa de luz correndo no botão, como o
+    // INICIAR MISSÃO: o jogo sinaliza "a dobra está esperando você"
+    if (warpCanEngage() && !st.warpOn && st.phase != "pre")
+        glowBorder(x - bw - gap, y, bw, bh);
     B(L"AP", true, st.ap, A_AP);
     // throttle + warps compactos à direita
     const float wx = W - 12 - 11 * 34, wy = layout().warpY;
@@ -989,16 +1301,61 @@ static void drawMenu() {
         stepRow(L"outros planetas levam meses!", b, A_O2_D, A_O2_I);
     }
 
-    // DESTINO — grade 3×3
+    // DESTINO — lista única centralizada com scroll: os 9 corpos do sistema +
+    // os 8 destinos de dobra (faróis). A escolha vale para o painel DOBRA também
     grpT(L"DESTINO");
-    for (int i = 1; i < 10; i++) {
-        const int col = (i - 1) % 3, row = (i - 1) / 3;
-        const float bx = ix + col * (iw / 3.f), by = y + row * 30;
-        const bool sel = st.destSel == i;
-        btnDraw(bx, by, iw / 3.f - 5, 26, w8(BODIES[i].nome).c_str(), sel, true, sel ? bAmber : bWhite);
-        btn(bx, by, iw / 3.f - 5, 26, A_DEST0 + i);
+    {
+        const float rowH = 24, viewH = rowH * 5.5f;           // ~5 linhas e meia p/ sugerir o scroll
+        const float vx0 = ix, vx1 = ix + iw, vy0 = y, vy1 = y + viewH;
+        g_destView[0] = vx0; g_destView[1] = vy0; g_destView[2] = vx1; g_destView[3] = vy1;
+        const int nRows = 1 + 9 + 1 + 8;                       // cabeçalhos + corpos + faróis
+        const float totH = nRows * rowH;
+        g_destScr = std::max(0.f, std::min(totH - viewH, g_destScr));
+        d2->PushAxisAlignedClip({ vx0, vy0, vx1, vy1 }, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        float ry = vy0 - g_destScr;
+        auto headRow = [&](const wchar_t* s) {
+            if (ry + rowH > vy0 && ry < vy1) txt(fMonoS, s, ix + 4, ry + 5, iw - 8, 14, bCyan);
+            ry += rowH;
+        };
+        // linha de destino: fundo/borda iguais aos botões, nome à esquerda
+        // e distância alinhada à direita (sem colidir com o texto central)
+        auto destRow = [&](const wchar_t* nm, const std::wstring& dist, bool sel, int act) {
+            if (!(ry + rowH > vy0 && ry < vy1)) { ry += rowH; return; }
+            const float bx = ix, by = ry, bw = iw - 10;
+            D2D1_ROUNDED_RECT rr = { { bx, by, bx + bw, by + rowH - 2 }, 4, 4 };
+            d2->FillRoundedRectangle(&rr, sel ? bBtnOn : bBtn);
+            d2->DrawRoundedRectangle(&rr, bBorder, 0.8f);
+            txt(fMonoS, nm, bx + 9, by + 4, bw - 120, 14, sel ? bAmber : bWhite);
+            const float dw2 = txtW(fMonoS, dist);
+            txt(fMonoS, dist, bx + bw - dw2 - 8, by + 4, dw2 + 4, 14, bDim);
+            const float cy1 = std::max(vy0, by), cy2 = std::min(vy1, by + rowH - 2);
+            if (cy2 > cy1) btn(bx, cy1, bw, cy2 - cy1, act);
+            ry += rowH;
+        };
+        headRow(L"— SISTEMA SOLAR —");
+        for (int i = 1; i < 10; i++)
+            destRow(w8(BODIES[i].nome).c_str(),
+                w8(fmtKmJ(std::max(0.0, st.pos.dist(BP[i]) - BODIES[i].r))),
+                !st.selIsWarp && st.destSel == i, A_DEST0 + i);
+        headRow(L"— DOBRA —");
+        for (int k = 0; k < N_WARP_DESTS; k++) {
+            const WarpDest& d = WARP_DESTS[k];
+            if (d.bodyId >= 0) continue;                       // Lua/Marte já estão acima
+            destRow(w8(d.nome).c_str(), w8(fmtDistW(d.dist)),
+                st.selIsWarp && st.warpDestId == k, A_WDEST0 + k);
+        }
+        d2->PopAxisAlignedClip();
+        // barra de rolagem no canto direito do viewport
+        if (totH > viewH) {
+            const float tbH = viewH * viewH / totH;
+            const float tbY = vy0 + (viewH - tbH) * (g_destScr / (totH - viewH));
+            bFx->SetColor({ 1, 1, 1, 0.07f });
+            d2->FillRectangle({ vx1 - 5, vy0, vx1 - 1, vy1 }, bFx);
+            bFx->SetColor({ 0.431f, 0.906f, 1.f, 0.5f });
+            d2->FillRectangle({ vx1 - 5, tbY, vx1 - 1, tbY + tbH }, bFx);
+        }
+        y += viewH + 10;
     }
-    y += 3 * 30 + 10;
 
     // toggles
     btnDraw(ix, y, iw / 2 - 3, 26, st.infFuel ? L"∞ COMBUSTÍVEL" : L"COMBUSTÍVEL REAL",
@@ -1033,6 +1390,10 @@ static void drawBanner(const Orb& el, const Body& prim) {
 
 // ---------- arraste de sliders (acelerador · volume) ----------
 static void dragApply(float mx, float my) {
+    if (g_dragAct == A_WDRAG) {          // painel DOBRA flutuante
+        g_wpx = mx - g_dragOX; g_wpy = my - g_dragOY;
+        return;
+    }
     if (g_dragAct == A_MUS_V) {
         const double f = (mx - g_dragR.left) / (g_dragR.right - g_dragR.left);
         musSetVol((int)std::round(clampd(f, 0, 1) * 100));
@@ -1048,15 +1409,27 @@ static void dragApply(float mx, float my) {
 bool uiMouseDown(float mx, float my) {
     if (uiSplash || uiPause) return false;
     for (auto& b : g_btns) {
-        if (b.act != A_THRS && b.act != A_MUS_V) continue;
+        if (b.act != A_THRS && b.act != A_MUS_V && b.act != A_WDRAG) continue;
         if (mx < b.r.left || mx > b.r.right || my < b.r.top || my > b.r.bottom) continue;
         g_dragAct = b.act; g_dragR = b.r;
+        if (b.act == A_WDRAG) { g_dragOX = mx - g_wpx; g_dragOY = my - g_wpy; return true; }
         dragApply(mx, my);
         return true;
     }
+    // dentro do painel DOBRA o clique/arraste não vaza para a câmera
+    if (uiWarp && mx >= g_wPanR.left && mx <= g_wPanR.right &&
+        my >= g_wPanR.top && my <= g_wPanR.bottom) return true;
     return false;
 }
 void uiMouseUp() { g_dragAct = 0; }
+// roda do mouse sobre a lista de destinos do menu → scroll (a câmera não zooma)
+bool uiWheel(int delta) {
+    if (st.phase != "pre" || uiSplash) return false;
+    if (g_mouseX < g_destView[0] || g_mouseX > g_destView[2] ||
+        g_mouseY < g_destView[1] || g_mouseY > g_destView[3]) return false;
+    g_destScr -= delta * 0.35f;
+    return true;
+}
 void uiMouse(float x, float y) {
     g_mouseX = x; g_mouseY = y;
     if (g_dragAct) dragApply(x, y);
@@ -1064,8 +1437,19 @@ void uiMouse(float x, float y) {
 
 // ---------- clique ----------
 bool uiClick(float mx, float my) {
-    for (auto& b : g_btns) {
+    // dentro do painel DOBRA só respondem os botões do próprio painel —
+    // os que ficam por trás (barra de ações, telemetria) não vazam o clique
+    const bool inPan = uiWarp && !uiPause && !uiSplash &&
+                       mx >= g_wPanR.left && mx <= g_wPanR.right &&
+                       my >= g_wPanR.top && my <= g_wPanR.bottom;
+    // percorrido de trás para frente: o botão desenhado por cima vence
+    for (int bi = (int)g_btns.size() - 1; bi >= 0; bi--) {
+        const Btn& b = g_btns[bi];
         if (mx < b.r.left || mx > b.r.right || my < b.r.top || my > b.r.bottom) continue;
+        if (inPan) {
+            const float bx = (b.r.left + b.r.right) * .5f, by = (b.r.top + b.r.bottom) * .5f;
+            if (bx < g_wPanR.left || bx > g_wPanR.right || by < g_wPanR.top || by > g_wPanR.bottom) continue;
+        }
         const int a = b.act;
         if (a >= A_WARP0 && a < A_WARP0 + N_WARPS) { setWarpIdx(a - A_WARP0); return true; }
         if (a >= A_MAT0 && a < A_MAT0 + 3) {
@@ -1074,6 +1458,8 @@ bool uiClick(float mx, float my) {
             return true;
         }
         if (a >= A_DEST0 && a < A_DEST0 + 10) { st.destSel = a - A_DEST0; st.targetId = st.destSel; st.userPicked = true;
+            st.selIsWarp = false;
+            for (int k = 0; k < N_WARP_DESTS; k++) if (WARP_DESTS[k].bodyId == st.destSel) st.warpDestId = k;
             toast(std::string("Alvo: ") + BODIES[st.targetId].nome + (st.ap ? " — piloto automático vai conduzir a viagem" : ""), "warn");
             return true; }
         if (a >= A_BURN0 && a < A_BURN0 + 5) {
@@ -1081,7 +1467,7 @@ bool uiClick(float mx, float my) {
             const char* m = BK[a - A_BURN0];
             // LIVRE: parte da direção atual do movimento (como o free-btn do JS)
             if (a - A_BURN0 == 4 && st.burnMode != "free") {
-                const Vec3 v = relTo_v(st.primaryId);
+                Vec3 _fr, v; relToPrim(_fr, v);
                 if (v.lenSq() > 1) st.freeDir = v.normed(); else st.freeDir.set(0, 0, 1);
             }
             setBurn(m);
@@ -1094,10 +1480,30 @@ bool uiClick(float mx, float my) {
             if (!st.sas) { st.sas = true; toast(std::string("SAS ligado — ") + SP[a - A_SASM0], "warn"); }
             return true;
         }
+        if (a >= A_WDEST0 && a < A_WDEST0 + N_WARP_DESTS) {
+            st.warpDestId = a - A_WDEST0;
+            st.warpArrived = false; st.warpDistM = 0; st.warpDist0 = warpRemainingM();
+            const WarpDest& wd = WARP_DESTS[st.warpDestId];
+            if (wd.bodyId >= 0) {   // corpo real (Lua/Marte) — alvo orbital normal
+                st.targetId = wd.bodyId; st.destSel = wd.bodyId; st.selIsWarp = false; st.userPicked = true;
+            } else {                // farol — o alvo marcado é a dobra; sem alvo orbital
+                st.selIsWarp = true; st.destSel = -1;
+            }
+            toast(std::string("Dobra → ") + wd.nome, "warn");
+            return true;
+        }
+        if (a >= A_WV0 && a < A_WV0 + N_WARP_VSTEPS) { st.warpVTarget = WARP_VSTEPS[a - A_WV0]; return true; }
         switch (a) {
         case A_START: uiStartGame(); break;
         case A_QUIT: uiQuitReq = true; break;
         case A_RESUME: uiPause = false; break;
+        case A_RESET:                              // nova missão — volta à página inicial
+            simReset();
+            uiPause = false; uiWarp = false; uiMap = false;
+            g_wpx = g_wpy = -1e9f; g_wtele = false; g_destScr = 0;
+            camYaw = 1.5; camPitch = 0.35; camDist = 200; camFocus = -1;
+            toast("Missão reiniciada — configure a nova nave", "warn");
+            break;
         case A_PAUSE: uiPause = true; break;
         case A_ORBITS: gfxShowOrbits = !gfxShowOrbits; break;
         case A_CUT: cutEngine(); break;
@@ -1128,14 +1534,18 @@ bool uiClick(float mx, float my) {
             st.cockpit = !st.cockpit;
             if (st.cockpit) toast("CABINE — visão em primeira pessoa · V sai", "warn");
             break;
-        case A_MAP: uiMap = !uiMap; break;
+        case A_MAP: uiMap = !uiMap; if (uiMap) uiWarp = false; break;
+        case A_WPANEL: uiWarp = !uiWarp; if (uiWarp) uiMap = false; break;
+        case A_WTELE: g_wtele = !g_wtele; break;
+        case A_WDRAG: break;   // tratado no arraste (uiMouseDown)
+        case A_WENG: if (st.warpOn) warpDisengage(); else warpEngage(); break;
         case A_AP: st.ap = !st.ap; toast(st.ap ? "Piloto automático ligado" : "Controle manual", "warn"); break;
         case A_HELMET: if (st.eva) { st.helmet = !st.helmet; } break;
         case A_FUEL: setInfFuel(!st.infFuel); break;
         case A_EVA: {
             if (st.eva) { st.eva = false; st.helmet = false; toast("Tripulação de volta à nave — EVA encerrada", ""); }
             else {
-                const Body& prim = BODIES[st.primaryId];
+                const Body& prim = primBody();
                 if (prim.eva && prim.eva[0] == 'n') { toast(std::string("EVA negada: ") + (prim.evaWhy ? prim.evaWhy : ""), "bad"); }
                 else {
                     st.eva = true; st.evaT0 = st.met;
@@ -1280,6 +1690,13 @@ static float drawTelemetry(const Body& prim, const Vec3& relR, const Vec3& relV,
     row(L"Corpo primário", prim.nome);
     row(L"Altitude", st.phase == "pre" ? "na plataforma" : (alt >= 0 ? fmtKmJ(alt) : "subsuperfície"));
     row(L"Velocidade rel.", fmtVel(relV.len()));
+    if (st.warpV > 0.005) {   // velocidade de navegação em dobra — como no painel
+        snprintf(b, sizeof b, "%.3gc (w = %.2f)", st.warpV, warpFactor(st.warpV));
+        row(L"v da bolha", b, bCyan);
+        // velocidade efetiva de aproximação ao alvo — a "velocidade real"
+        // equivalente: quanto a distância nave↔alvo encolhe por segundo
+        row(L"v p/ o alvo", fmtAppV(warpAppSpeed()), bCyan);
+    }
     y -= 4;
     if (paint) {
         bFx->SetColor({ 0.56f, 0.66f, 0.74f, 1 });
@@ -1292,8 +1709,14 @@ static float drawTelemetry(const Body& prim, const Vec3& relR, const Vec3& relV,
 
     const Body& tgt = BODIES[st.targetId];
     const double dT = st.pos.dist(BP[st.targetId]);
-    row(L"Alvo", tgt.nome, bAmber);
-    row(L"Distância ao alvo", fmtKmJ(std::max(0.0, dT - tgt.r)));
+    // farol de dobra marcado como alvo substitui alvo/distância nos mostradores
+    if (st.selIsWarp && warpDest().bodyId < 0) {
+        row(L"Alvo", std::string(warpDest().nome) + " (dobra)", bAmber);
+        row(L"Distância ao alvo", fmtDistW(std::max(0.0, st.pos.dist(warpDestPos()) - warpDest().rVis)));
+    } else {
+        row(L"Alvo", tgt.nome, bAmber);
+        row(L"Distância ao alvo", fmtKmJ(std::max(0.0, dT - tgt.r)));
+    }
     row(L"Distância da Terra", fmtKmJ(std::max(0.0, st.pos.dist(BP[3]) - BODIES[3].r)));
 
     const std::string eta = paint ? etaText(el) : "—";
@@ -1585,7 +2008,7 @@ static void drawPause() {
     g_btns.clear();                                   // só o menu responde a cliques
     bFx->SetColor({ 0.008f, 0.016f, 0.035f, 0.72f });
     d2->FillRectangle({ 0, 0, (float)W, (float)H }, bFx);
-    const float pw = 400, ph = 310, px = (W - pw) / 2, py = (H - ph) / 2;
+    const float pw = 400, ph = 354, px = (W - pw) / 2, py = (H - ph) / 2;
     bFx->SetColor({ 0.024f, 0.043f, 0.075f, 0.96f });
     D2D1_ROUNDED_RECT rr = { { px, py, px + pw, py + ph }, 10, 10 };
     d2->FillRoundedRectangle(&rr, bFx);
@@ -1618,30 +2041,41 @@ static void drawPause() {
         btn(px + 24, ry - 3, pw - 48, rh2 + 6, A_ORBITS);
     }
     line(px + 24, py + 132, px + pw - 24, py + 132, bBorder);
-    txtS(L"Deseja encerrar o jogo?", px, py + 144, pw, 18, 13, true, 1, bWhite);
+    txtS(L"Continuar, reiniciar ou sair?", px, py + 144, pw, 18, 13, true, 1, bWhite);
 
-    const float bh = 44, bw = (pw - 68) / 2;
-    const float bx0 = px + 28, by = py + 172;
-    // CONTINUAR JOGANDO — ciano, mesmo estilo do botão da abertura
-    const bool hov0 = g_mouseX >= bx0 && g_mouseX <= bx0 + bw && g_mouseY >= by && g_mouseY <= by + bh;
-    D2D1_ROUNDED_RECT b0 = { { bx0, by, bx0 + bw, by + bh }, 6, 6 };
+    const float bh = 40, bw = (pw - 68) / 2;
+    const float by = py + 170;
+    // CONTINUAR JOGANDO — ciano, largura total
+    const bool hov0 = g_mouseX >= px + 28 && g_mouseX <= px + pw - 28 && g_mouseY >= by && g_mouseY <= by + bh;
+    D2D1_ROUNDED_RECT b0 = { { px + 28, by, px + pw - 28, by + bh }, 6, 6 };
     bFx->SetColor({ 0.03f, 0.07f, 0.12f, 0.85f });
     d2->FillRoundedRectangle(&b0, bFx);
     bFx->SetColor({ 0.431f, 0.906f, 1.f, hov0 ? 0.25f : 0.08f });
     d2->FillRoundedRectangle(&b0, bFx);
     bFx->SetColor({ 0.431f, 0.906f, 1.f, hov0 ? 1.f : 0.5f });
     d2->DrawRoundedRectangle(&b0, bFx, hov0 ? 1.8f : 1.1f);
-    txtS(L"CONTINUAR", bx0, by, bw, bh, 14, true, 1, hov0 ? (ID2D1Brush*)bWhite : (ID2D1Brush*)bCyan);
-    btn(bx0, by, bw, bh, A_RESUME);
+    txtS(L"CONTINUAR JOGANDO", px + 28, by, pw - 56, bh, 14, true, 1, hov0 ? (ID2D1Brush*)bWhite : (ID2D1Brush*)bCyan);
+    btn(px + 28, by, pw - 56, bh, A_RESUME);
+    // REINICIAR — âmbar: nova missão, volta à página inicial de configuração
+    const float by2 = by + bh + 10;
+    const bool hovR = g_mouseX >= px + 28 && g_mouseX <= px + 28 + bw && g_mouseY >= by2 && g_mouseY <= by2 + bh;
+    D2D1_ROUNDED_RECT bR = { { px + 28, by2, px + 28 + bw, by2 + bh }, 6, 6 };
+    bFx->SetColor({ 0.10f, 0.06f, 0.02f, 0.85f });
+    d2->FillRoundedRectangle(&bR, bFx);
+    bFx->SetColor({ 1.f, 0.69f, 0.31f, hovR ? 0.26f : 0.10f });
+    d2->FillRoundedRectangle(&bR, bFx);
+    d2->DrawRoundedRectangle(&bR, bAmber, hovR ? 1.8f : 1.1f);
+    txtS(L"REINICIAR", px + 28, by2, bw, bh, 14, true, 1, hovR ? (ID2D1Brush*)bWhite : (ID2D1Brush*)bAmber);
+    btn(px + 28, by2, bw, bh, A_RESET);
     // SAIR DO JOGO — vermelho
-    const float bx1 = bx0 + bw + 12;
-    const bool hov1 = g_mouseX >= bx1 && g_mouseX <= bx1 + bw && g_mouseY >= by && g_mouseY <= by + bh;
-    D2D1_ROUNDED_RECT b1 = { { bx1, by, bx1 + bw, by + bh }, 6, 6 };
+    const float bx1 = px + 28 + bw + 12;
+    const bool hov1 = g_mouseX >= bx1 && g_mouseX <= bx1 + bw && g_mouseY >= by2 && g_mouseY <= by2 + bh;
+    D2D1_ROUNDED_RECT b1 = { { bx1, by2, bx1 + bw, by2 + bh }, 6, 6 };
     bFx->SetColor({ 1.f, 0.353f, 0.431f, hov1 ? 0.30f : 0.13f });
     d2->FillRoundedRectangle(&b1, bFx);
     d2->DrawRoundedRectangle(&b1, bRed, hov1 ? 1.8f : 1.1f);
-    txtS(L"SAIR DO JOGO", bx1, by, bw, bh, 14, true, 1, hov1 ? (ID2D1Brush*)bWhite : (ID2D1Brush*)bRed);
-    btn(bx1, by, bw, bh, A_QUIT);
+    txtS(L"SAIR DO JOGO", bx1, by2, bw, bh, 14, true, 1, hov1 ? (ID2D1Brush*)bWhite : (ID2D1Brush*)bRed);
+    btn(bx1, by2, bw, bh, A_QUIT);
     txtS(L"ESC — voltar ao jogo", px, py + ph - 34, pw, 16, 11, false, 1, bDim);
 }
 
@@ -1670,10 +2104,9 @@ void uiDraw() {
         return;
     }
 
-    const Body& prim = BODIES[st.primaryId];
+    const Body& prim = primBody();          // farol de dobra quando é o primário local
     // cópias: relTo_* devolve estáticos compartilhados que windowTime() reescreve
-    const Vec3 r = relTo_r(st.primaryId);
-    const Vec3 v = relTo_v(st.primaryId);
+    Vec3 r, v; relToPrim(r, v);
     const Orb el = orbElems(r, v, prim.mu);
     const double alt = r.len() - prim.r;
 
@@ -1746,8 +2179,30 @@ void uiDraw() {
                 occ.push_back(lr);
                 txtC(fMonoS, nm, sx, ly, 14, i == st.targetId ? bAmber : bLabel);
             }
-            // farol pulsante no alvo — sempre visível a qualquer distância
-            if (st.targetId >= 0 && st.targetId != st.primaryId && st.phase != "pre") {
+            // farol pulsante no alvo marcado — corpo real (âmbar) ou farol de
+            // dobra (magenta); sempre visível a qualquer distância, inclusive
+            // na página inicial ao escolher o destino
+            if (st.selIsWarp && warpDest().bodyId < 0) {
+                const WarpDest& wd = warpDest();
+                const Vec3 dp = warpDestPos();
+                float sx, sy;
+                if (gfxProject(dp.x * SC, 0, dp.z * SC, &sx, &sy)) {
+                    double cp[3]; gfxCamPos(cp);
+                    const double ddx = dp.x * SC - cp[0], ddy = -cp[1], ddz = dp.z * SC - cp[2];
+                    const double dCam = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz) + 1e-9;
+                    const double bs = std::max(wd.rVis * SC * 1.6, dCam * 0.035)
+                        * (1.0 + 0.3 * std::sin(uiClock * 6.0));
+                    const float rpx = std::max(7.f, (float)(bs / dCam * H * 0.915));
+                    ID2D1SolidColorBrush* bMG2 = nullptr;
+                    d2->CreateSolidColorBrush({ 1.f, 0.55f, 0.85f, 0.95f }, &bMG2);
+                    ring(sx, sy, rpx, bMG2, 1.5f);
+                    ring(sx, sy, rpx * 0.72f, bMG2, 0.8f);
+                    dot(sx, sy, 1.6f, bMG2);
+                    txtC(fMonoS, w8(std::string("DOBRA ") + wd.nome + " " +
+                        fmtDistW(std::max(0.0, st.pos.dist(dp) - wd.rVis))), sx, sy + rpx + 8, 14, bMG2);
+                    if (bMG2) bMG2->Release();
+                }
+            } else if (st.targetId >= 0 && st.targetId != st.primaryId) {
                 float sx, sy;
                 if (gfxProject(BP[st.targetId].x * SC, 0, BP[st.targetId].z * SC, &sx, &sy)) {
                     double cp[3]; gfxCamPos(cp);
@@ -1762,6 +2217,23 @@ void uiDraw() {
                     ring(sx, sy, rpx, bAmber, 1.5f);
                     ring(sx, sy, rpx * 0.72f, bAmber, 0.8f);
                     dot(sx, sy, 1.6f, bAmber);
+                }
+            }
+            // marcador da nave — anel pulsante BRANCO quando o zoom está tão
+            // longe que a nave é invisível; ajuda a situar a distância dela
+            // em relação aos outros astros
+            if (camDist > 1e4 && st.phase != "pre") {
+                float sx, sy;
+                if (gfxProject(st.pos.x * SC, 0, st.pos.z * SC, &sx, &sy)) {
+                    double cp[3]; gfxCamPos(cp);
+                    const double ddx = st.pos.x * SC - cp[0], ddy = -cp[1], ddz = st.pos.z * SC - cp[2];
+                    const double dCam = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz) + 1e-9;
+                    const double bs = dCam * 0.028 * (1.0 + 0.3 * std::sin(uiClock * 6.0));
+                    const float rpx = std::max(6.f, (float)(bs / dCam * H * 0.915));
+                    ring(sx, sy, rpx, bWhite, 1.4f);
+                    ring(sx, sy, rpx * 0.72f, bWhite, 0.8f);
+                    dot(sx, sy, 1.4f, bWhite);
+                    txtC(fMonoS, L"NAVE", sx, sy + rpx + 7, 14, bWhite);
                 }
             }
         }
@@ -1821,6 +2293,7 @@ void uiDraw() {
     }
 
     if (uiMap && st.phase != "pre") drawMap();
+    if (uiWarp && st.phase != "pre") drawWarpPanel();
 
     // ---- vinheta do capacete por cima de tudo ----
     if (st.helmet && st.eva) drawVignette();

@@ -12,6 +12,7 @@ void uiShutdown();
 void uiToast(const std::string& msg);
 
 extern bool uiMap;      // tecla M — mapa 2D do sistema
+extern bool uiWarp;     // painel DOBRA — motor de Alcubierre
 extern bool uiFullscreen;   // janela em tela cheia — arte cockpitfull.png
 
 // tela de abertura: uiSplash ativo até o clique em INICIAR; uiStartReq pede
@@ -20,6 +21,7 @@ extern bool uiSplash, uiStartReq;
 void uiStartGame();
 void uiMouse(float x, float y);   // posição do cursor (hover / partículas)
 bool uiMouseDown(float x, float y);   // true = a UI capturou (arraste de slider)
+bool uiWheel(int delta);              // true = consumido (scroll da lista de destinos)
 void uiMouseUp();
 
 // menu do ESC: pausa a simulação; uiQuitReq pede ao main para fechar o jogo
