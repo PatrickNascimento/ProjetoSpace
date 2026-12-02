@@ -113,6 +113,7 @@ void setPhase(const char* p) {
     st._corrRem = 0;      // correção pendente de outra fase não se aplica mais
     trajHit.on = false; trajHit.bcn = -1;   // mudou de fase = previsão anterior não vale
     if (!std::strcmp(p, "orbit")) { st.wantAlign = false; st.aligning = false; }
+    if (!std::strcmp(p, "tWait")) st._tWaitSince = st.clock;
     if (onPhaseChange) onPhaseChange(p);
 }
 void chime() { st.chimeReq = true; }
@@ -206,6 +207,27 @@ void physStep(double h) {
         ax += a * dx; az += a * dz;
     }
     st._gx = ax; st._gz = az;
+    // tempo próprio da nave: dτ/dt = √(1−r_s/d)·√(1−v²/c²) — gravitacional
+    // do primário local (r_s = 2μ/c²) × cinemática. Dentro da bolha de dobra
+    // (warpV ≥ 0,5) o interior da métrica é plano → τ = t, sem dilatação.
+    if (st.warpV < 0.5) {
+        double rs = 0, d = 1e30;
+        if (st.primBcn >= 0) {
+            const WarpDest& wd = WARP_DESTS[st.primBcn];
+            rs = 2.0 * wd.mu / (C_LIGHT * C_LIGHT);
+            d = st.pos.dist(warpDestPosI(st.primBcn));
+        } else {
+            const Body& pb = BODIES[st.primaryId];
+            rs = 2.0 * pb.mu / (C_LIGHT * C_LIGHT);
+            d = st.pos.dist(BP[st.primaryId]);
+        }
+        const double grav = std::sqrt(std::max(0.0, 1.0 - rs / std::max(d, 1.0)));
+        const double kin = std::sqrt(std::max(0.0, 1.0 -
+            std::min(0.9999, st.vel.lenSq() / (C_LIGHT * C_LIGHT))));
+        st.clockShip += h * grav * kin;
+    } else {
+        st.clockShip += h;
+    }
     // arrasto atmosférico (corpo primário com atmosfera)
     const Body& prim = BODIES[st.primaryId];
     st._drag = 0; st._thr = 0;
@@ -239,7 +261,7 @@ void physStep(double h) {
     st.clock += h;
 }
 
-double maxStep() {
+static double maxStepBase() {
     if (st.thrCmd > 0) return 0.5;
     const Body& prim = BODIES[st.primaryId];
     if (st.primaryId != 0) {
@@ -254,13 +276,38 @@ double maxStep() {
     // perto de um farol: passos curtos conforme a altitude sobre a fotosfera —
     // passos de 200 s a ~200 mil km/s de queda li o poço inteiro de uma vez
     if (st.primBcn >= 0) {
-        const double alt = st.pos.dist(warpDestPosI(st.primBcn)) - WARP_DESTS[st.primBcn].rVis;
+        const WarpDest& pd = WARP_DESTS[st.primBcn];
+        const double pdist = st.pos.dist(warpDestPosI(st.primBcn));
+        if (pd.horiz > 0) {
+            // perto do horizonte a nave pode estar a ~0,2 c — passos de milisseg.
+            const double alt = pdist - pd.horiz;
+            if (alt < pd.horiz * 5) return 0.002;
+            if (alt < pd.horiz * 30) return 0.02;
+            if (alt < pd.horiz * 200) return 0.2;
+            if (alt < pd.horiz * 2e3) return 2;
+            if (alt < 2e7) return 5;
+            if (alt < 1e9) return 30;
+            if (alt < 1e10) return 60;
+        }
+        const double alt = pdist - pd.rVis;
         if (alt < 2e7) return 3;
         if (alt < 1e8) return 10;
         if (alt < 1e9) return 30;
         if (alt < 1e10) return 60;
     }
     return 200;
+}
+
+double maxStep() {
+    double h = maxStepBase();
+    // perto de um buraco negro o passo não pode exceder ~1% do tempo
+    // dinâmico local √(r³/μ) — a 50 mil km a órbita dura ~1 s e um
+    // passo de 2 s a destruía numericamente (a nave escapava do poço)
+    if (st.primBcn >= 0 && WARP_DESTS[st.primBcn].horiz > 0) {
+        const double pdist = st.pos.dist(warpDestPosI(st.primBcn));
+        h = std::min(h, 0.01 * std::sqrt(pdist * pdist * pdist / WARP_DESTS[st.primBcn].mu));
+    }
+    return h;
 }
 
 // menor distância do ponto (cx,cz) ao segmento [ax,az]→[bx,bz] — detecta
@@ -271,12 +318,50 @@ static double segMinDist(double ax, double az, double bx, double bz, double cx, 
     const double t = L2 > 0 ? clampd(((cx - ax) * dx + (cz - az) * dz) / L2, 0, 1) : 0;
     return std::hypot(ax + t * dx - cx, az + t * dz - cz);
 }
+// idem em 3D — o horizonte de um buraco negro (~97 km) é pequeno demais para a
+// projeção 2D na eclíptica: passar acima/abaixo dele não pode matar
+static double segMinDist3(double ax, double ay, double az, double bx, double by, double bz,
+                          double cx, double cy, double cz) {
+    const double dx = bx - ax, dy = by - ay, dz = bz - az;
+    const double L2 = dx * dx + dy * dy + dz * dz;
+    const double t = L2 > 0 ? clampd(((cx - ax) * dx + (cy - ay) * dy + (cz - az) * dz) / L2, 0, 1) : 0;
+    const double qx = ax + t * dx - cx, qy = ay + t * dy - cy, qz = az + t * dz - cz;
+    return std::sqrt(qx * qx + qy * qy + qz * qz);
+}
+
+// ---------- buraco negro (Gaia BH3) ----------
+// disco de acreção residual inclinado ~22° em relação à eclíptica — o visual
+// (gfx.cpp) usa a mesma normal; atravessar a camada fina de plasma incinera
+static const Vec3 BH_DISK_N(0, 0.927, 0.375);          // normal do disco
+static bool bhDiskHit(double rx, double ry, double rz, double rVis, double horiz) {
+    const double h = rx * BH_DISK_N.x + ry * BH_DISK_N.y + rz * BH_DISK_N.z;
+    const double r2 = rx * rx + ry * ry + rz * rz;
+    const double rho = std::sqrt(std::max(0.0, r2 - h * h));
+    return std::fabs(h) < rVis * 0.03 && rho > horiz * 2.5 && rho < rVis * 1.05;
+}
+// o segmento [a→b] relativo ao centro do BH cruzou o plano dentro do anel?
+static bool bhDiskSegHit(double ax, double ay, double az, double bx, double by, double bz,
+                         double rVis, double horiz) {
+    const double ha = ax * BH_DISK_N.x + ay * BH_DISK_N.y + az * BH_DISK_N.z;
+    const double hb = bx * BH_DISK_N.x + by * BH_DISK_N.y + bz * BH_DISK_N.z;
+    if (ha * hb > 0) return false;
+    const double t = ha / (ha - hb);
+    const double qx = ax + t * (bx - ax), qy = ay + t * (by - ay), qz = az + t * (bz - az);
+    const double rho = std::sqrt(std::max(0.0, qx * qx + qy * qy + qz * qz - 1e-9));
+    return rho > horiz * 2.5 && rho < rVis * 1.05;
+}
 
 double advance(double sim) {
     double left = sim;
-    while (left > 1e-9) {
+    // teto de sub-passos por frame: perto de um buraco negro o maxStep cai a
+    // milissegundos e o timewarp alto pediria ~10⁵ integrações por quadro —
+    // melhor o relógio atrasar que o frame travar (o chamador para no
+    // 'used < chunk' e tenta de novo no próximo frame)
+    int iter = 0;
+    while (left > 1e-9 && iter++ < 4000) {
         const double h = std::min(maxStep(), left);
         const double ppx = st.pos.x, ppz = st.pos.z;
+        const double ppy = st.pos.y;
         physStep(h);
         left -= h;
         if (simHook) simHook(h);
@@ -288,6 +373,21 @@ double advance(double sim) {
                 const WarpDest& wd = WARP_DESTS[i];
                 if (wd.bodyId >= 0 || wd.rVis <= 0 || wd.mu <= 1e18) continue;
                 const double bx = std::cos(wd.ang) * wd.dist, bz = std::sin(wd.ang) * wd.dist;
+                if (wd.horiz > 0) {
+                    // buraco negro: cruzar o horizonte de eventos engole a nave;
+                    // atravessar o disco de acreção incinera antes disso
+                    if (segMinDist3(ppx, ppy, ppz, st.pos.x, st.pos.y, st.pos.z, bx, 0, bz) <= wd.horiz) {
+                        endMission("ENGOLIDA", std::string("A nave cruzou o horizonte de eventos de ") + wd.nome +
+                            " — nem a luz escapa de volta.", "bad");
+                        break;
+                    }
+                    if (bhDiskSegHit(ppx - bx, ppy, ppz - bz, st.pos.x - bx, st.pos.y, st.pos.z - bz,
+                                     wd.rVis, wd.horiz)) {
+                        endMission("INCINERADA", std::string("A nave atravessou o disco de acreção de ") + wd.nome + ".", "bad");
+                        break;
+                    }
+                    continue;
+                }
                 if (segMinDist(ppx, ppz, st.pos.x, st.pos.z, bx, bz) <= wd.rVis) {
                     endMission("INCINERADA", std::string("A nave mergulhou na fotosfera de ") + wd.nome + ".", "bad");
                     break;
@@ -454,7 +554,24 @@ Cmd autoCmd() {
             const double gEff = std::max(0.0, prim.mu / (rm * rm) - vT * vT / rm);
             const double f = std::min(gEff * 1.05 / aT, 0.995);
             const double cc = f / std::sqrt(1 - f * f);
-            Cmd c; c.dir.copy(_up).mul(cc).addScaled(vhat, 1).norm(); c.hasDir = true; c.thr = 1; return c;
+            double ccEff = cc, thrCap = 1;
+            if (prim.rho0 && alt > 300) {
+                const double rho = prim.rho0 * std::exp(-alt / prim.H);
+                // no ar espesso a curva de gravidade não deita — sobe quase na
+                // vertical e só fecha o pitch quando a atmosfera afina (~20 km+)
+                ccEff = cc + (3.0 - cc) * clampd(rho / 0.08, 0.0, 1.0);
+                // "throttle bucket" do max-q — o empuxo recua para o aquecimento
+                // convectivo segurar o casco em ~550 °C de equilíbrio; o piso
+                // é a sustentação dividida pela fração vertical — nunca estola
+                const double vLim = std::cbrt(2.6e4 / (1.3e-4 * std::sqrt(rho)));
+                const Vec3 vs = surfVel(st.primaryId, relR);
+                const double vAm = relV.dist(vs);
+                const double k = (vLim - vAm + 80) / 160.0;
+                const double upF = ccEff / std::sqrt(ccEff * ccEff + 1.0);
+                const double thrMin = std::min(0.99, f * 1.15 / std::max(0.35, upF));
+                thrCap = std::max(clampd(k, 0.0, 1.0), thrMin);
+            }
+            Cmd c; c.dir.copy(_up).mul(ccEff).addScaled(vhat, 1).norm(); c.hasDir = true; c.thr = thrCap; return c;
         }
         if (st.phase == "coastApo") {
             const Orb el = orbElems(relR, relV, prim.mu);
@@ -501,10 +618,14 @@ Cmd autoCmd() {
         }
         if (st.phase == "orbit") {
             if (st.ap && st.userPicked && st.destSel >= 0 && st.targetId >= 0 && st.targetId != st.primaryId && st.fuel > 0) travelClick();
+            // o usuário no acelerador vence o piloto automático — sem isso a
+            // órbita pós-dobra (AP ligado por padrão) ignorava o motor por
+            // completo: thrCmd zerado a cada frame, sem fogo nem efeito
+            if (st.throttle > 0) goto manual;
             return {};
         }
         if (st.phase == "cruise") {
-            if (!st.ap || st.targetId < 0 || st.targetId == st.primaryId || st.fuel <= 0) goto manual;
+            if (!st.ap || st.throttle > 0 || st.targetId < 0 || st.targetId == st.primaryId || st.fuel <= 0) goto manual;
             return cruiseSolve(relR, relV, prim);
         }
         if (st.phase == "tWait") {
@@ -697,6 +818,79 @@ double coastIgnite(bool& ok) {
     return tApo - tBurn / 2 - 3;
 }
 
+// T_eff das estrelas-farol pela classe espectral aproximada — 0 = não emite
+// no modelo térmico (Plutão, galáxias e o buraco negro ficam de fora)
+static double starTempK(const WarpDest& d) {
+    if (!std::strcmp(d.id, "proxima"))    return 3000;   // anã vermelha ~M5
+    if (!std::strcmp(d.id, "alfacen"))    return 5800;   // G2V + K1V
+    if (!std::strcmp(d.id, "sirius"))     return 9900;   // A1V
+    if (!std::strcmp(d.id, "vega"))       return 9600;   // A0V
+    if (!std::strcmp(d.id, "betelgeuse")) return 3500;   // supergigante M1-M2
+    return 0;
+}
+
+// ---------- térmica por sub-passo ----------
+// Roda dentro do loop de chunks do simStep com h = duração do chunk — assim a
+// massa térmica do casco integra de verdade em qualquer timewarp (um frame a
+// ×500k não salta pro equilíbrio num passo só)
+static void thermStep(double h) {
+    // casco em equilíbrio radiativo (Stefan-Boltzmann) com TODOS os emissores —
+    // Sol + estrelas-farol — somando os fluxos no espaço T⁴:
+    // T⁴_casco = Σ Tᵢ⁴·Rᵢ²/(4·dᵢ²)   (a 1 UA do Sol dá 278 K como antes)
+    double f4 = 53.14;                                    // (2,7 K)⁴ — fundo cósmico
+    const double RSun = 6.957e8;
+    const double dSun = std::max(st.pos.len(), RSun);
+    f4 += std::pow(5778.0, 4) * RSun * RSun / (4 * dSun * dSun);
+    for (int i = 0; i < N_WARP_DESTS; i++) {
+        const WarpDest& wd = WARP_DESTS[i];
+        const double teff = starTempK(wd);
+        if (teff <= 0) continue;
+        const double d = std::max(st.pos.dist(warpDestPosI(i)), wd.rVis);
+        f4 += std::pow(teff, 4) * wd.rVis * wd.rVis / (4 * d * d);
+    }
+    // aquecimento aerodinâmico — a mesma atmosfera do arrasto aquece o casco:
+    // fluxo convectivo estagnado q ≈ k·√ρ·v³ (Sutton-Graves, proa ~2 m) entra
+    // como σ·T⁴_extra — reentrada rápida cozinha, descida lenta esfria
+    bool aeroHeat = false;
+    const Body& primT = BODIES[st.primaryId];
+    if (primT.rho0) {
+        Vec3 rr, rv; relTo(st.primaryId, rr, rv);
+        const double alt = rr.len() - primT.r;
+        if (alt < 250e3 && alt > -1e3) {
+            const double rho = primT.rho0 * std::exp(-std::max(0.0, alt) / primT.H);
+            const Vec3 vs = surfVel(st.primaryId, rr);
+            const double vAm = rv.dist(vs);
+            const double q = 1.3e-4 * std::sqrt(rho) * vAm * vAm * vAm;   // W/m²
+            f4 += q / 5.670374419e-8;
+            aeroHeat = q > 1e3;
+        }
+    }
+    // massa térmica do casco — converge ao equilíbrio com τ ≈ 2 min-sim:
+    // atravessar um pico breve de calor não funde a nave instantaneamente
+    const double tEq = std::pow(f4, 0.25) - 273.15;
+    st.extT += (tEq - st.extT) * (1 - std::exp(-h / 120.0));
+    if (st.extT > 150 && !st.heatWarned) {
+        st.heatWarned = true;
+        char tb[160];
+        std::snprintf(tb, sizeof tb, aeroHeat
+            ? "Casco superaquecendo — %.0f °C — reduza a velocidade"
+            : "Casco superaquecendo — %.0f °C — afaste-se da estrela", st.extT);
+        toast(tb, "bad");
+    } else if (st.extT < 100) st.heatWarned = false;
+    // o suporte de vida rejeita calor até ~80 °C de casco; acima disso a
+    // cabine deriva até a temperatura externa e a tripulação cozinha junto
+    const double cabAlvo = (st.o2 > 0 && st.health > 0 && !st.over && st.extT < 80) ? 21 : st.extT;
+    st.cabT += (cabAlvo - st.cabT) * (1 - std::exp(-h / 3600));
+    if (!st.over) {
+        // cheat do F3 (noHeat): os limites de morte sobem p/ 10.000 °C —
+        // a nave ainda esquenta e a telemetria mostra, mas nada queima
+        if (st.extT >= (st.noHeat ? 10000 : 1000))    // casco funde
+            endMission("A MISSÃO FALHOU", "a tripulação não sobreviveu", "bad");
+        else if (st.cabT >= (st.noHeat ? 9000 : 75))  // cabine cozinha a tripulação
+            endMission("A MISSÃO FALHOU", "a tripulação não sobreviveu", "bad");
+    }
+}
+
 // ---------- passo principal ----------
 void simStep(double dtSim) {
     if (st.over) { st.clock += dtSim * st.warp; ephem(st.clock); return; }
@@ -719,6 +913,7 @@ void simStep(double dtSim) {
         return;
     }
 
+    const Vec3 p0_ = st.pos;                       // p/ o XP de navegação
     const Cmd c = autoCmd();
     st.thrCmd = c.thr;
     if (c.hasDir) st.thrustDir.copy(c.dir);
@@ -753,8 +948,12 @@ void simStep(double dtSim) {
         const double used = advance(chunk);
         st.met += used;
         left -= used;
-        if (left <= 1e-9 || used < chunk - 1e-9) break;
-        // janela de transferência: a sonda simula a queima a partir de agora
+        thermStep(used);
+        if (st.over) break;    // ex.: casco fundiu no meio do frame
+        // janela de transferência: a sonda simula a queima a partir de agora —
+        // roda ANTES do break: em warp baixo o chunk consome todo o orçamento
+        // do frame e este bloco precisa executar ao menos 1× por frame, senão
+        // a sonda nunca dispara (o bug do "só sai de aguardando acima de ×1k")
         if (st.phase == "tWait") {
             const bool helio = st.primaryId == 0;
             bool wok; const double wt = windowTime(wok);
@@ -764,26 +963,33 @@ void simStep(double dtSim) {
                                           : (wok && wt > 4 * 3600 ? 600 : 45));
             if (st.clock - st._probeAt >= cad) {
                 st._probeAt = st.clock;
-                if (near && probeTLI(st.targetId)) {
+                if (near && st.clock - st._tWaitSince >= 600 && probeTLI(st.targetId)) {
                     st._pmBest = 1e300; st._pmLastOk = false; st._pmAt = -1e9;
                     setPhase("tBurn"); toast("Janela de transferência — ignição!", "warn");
                 }
             }
         }
-        if (st.thrCmd > 0 || watch) {
+        if (st.thrCmd > 0 || watch || phaseIs({ "tWait","orbit","cruise","escape","coastApo","circ","capture" })) {
             const Cmd c3 = autoCmd();
             st.thrCmd = c3.thr;
             if (c3.hasDir) st.thrustDir.copy(c3.dir);
         }
+        if (left <= 1e-9 || used < chunk - 1e-9) break;
     }
+    // XP de navegação mede só o deslocamento FÍSICO (propulsão+gravidade) —
+    // medido antes do updateWarp deslocar a nave pela bolha. Sem isso um
+    // frame em dobra+timewarp injetava ~1e15 m no contador e o while de
+    // premiação rodava ~500 mil vezes com progSave() em cada uma — freeze
+    const double navD = p0_.dist(st.pos);
     updateWarp(sim, dtSim);
     ephem(st.clock);
     consumeO2(sim);
-    // térmica: casco = equilíbrio radiativo com o Sol
-    const double rAU = std::max(0.05, st.pos.len() / AU);
-    st.extT = 278 / std::sqrt(rAU) - 273;
-    const double cabAlvo = (st.o2 > 0 && st.health > 0 && !st.over) ? 21 : st.extT;
-    st.cabT += (cabAlvo - st.cabT) * (1 - std::exp(-sim / 3600));
+    // 1 XP a cada 2 Gm navegados (Terra→Lua ≈ 0,2 XP — ganho bem pequeno)
+    if (navD > 0) {
+        g_prog.xpNav += navD;
+        const double gain = std::floor(g_prog.xpNav / 2e9);
+        if (gain > 0) { g_prog.xpNav -= gain * 2e9; g_prog.xp += gain; progSave(); }
+    }
     postStep();
 }
 
@@ -895,6 +1101,16 @@ void postStep() {
         const WarpDest& wd = WARP_DESTS[i];
         if (wd.bodyId >= 0 || wd.rVis <= 0) continue;
         const Vec3 bp(std::cos(wd.ang) * wd.dist, 0, std::sin(wd.ang) * wd.dist);
+        if (wd.horiz > 0) {
+            Vec3 rel; rel.copy(st.pos).sub(bp);
+            if (rel.len() <= wd.horiz) {
+                endMission("ENGOLIDA", std::string("A nave cruzou o horizonte de eventos de ") + wd.nome +
+                    " — nem a luz escapa de volta.", "bad");
+            } else if (bhDiskHit(rel.x, rel.y, rel.z, wd.rVis, wd.horiz)) {
+                endMission("INCINERADA", std::string("A nave entrou no disco de acreção de ") + wd.nome + ".", "bad");
+            }
+            continue;
+        }
         if (st.pos.dist(bp) > wd.rVis) continue;
         if (wd.mu > 1e18) {
             endMission("INCINERADA", std::string("A nave mergulhou na fotosfera de ") + wd.nome + ".", "bad");
@@ -926,7 +1142,8 @@ void postStep() {
     st.uiLand = orbitOk && prim.solid;
     st.uiEva = st.phase == "landed" || orbitOk || st.eva;
     st.uiDep = st.phase == "landed";
-    st.uiTravel = st.phase == "orbit";
+    // VIAJAR em órbita inicia a rota; já viajando abre o MUDAR DESTINO
+    st.uiTravel = phaseIs({ "orbit","cruise","escape","tWait","tBurn" });
     st.uiFix = orbitOk;
     st.uiRetrace = !st.over && st.phase != "pre" && st.phase != "count";
 
@@ -1144,7 +1361,8 @@ void updateTraj() {
             const WarpDest& wd = WARP_DESTS[j];
             if (wd.bodyId >= 0 || wd.rVis <= 0) continue;
             const double bx = std::cos(wd.ang) * wd.dist, bz = std::sin(wd.ang) * wd.dist;
-            if (segMinDist(ppx, ppz, px, pz, bx, bz) < wd.rVis) {
+            const double hitR = wd.horiz > 0 ? wd.horiz : wd.rVis;
+            if (segMinDist(ppx, ppz, px, pz, bx, bz) < hitR) {
                 trajHit.on = true; trajHit.id = -1; trajHit.bcn = j;
                 trajHit.t = t - st.clock; trajHit.tAbs = t;
                 trajHit.rx = rfx * SC; trajHit.rz = rfz * SC;
@@ -1166,13 +1384,13 @@ void updateTraj() {
 // ---------- ações dos botões ----------
 void travelClick() {
     if (st.phase != "orbit") return;
+    if (st.freeNav) { toast("Destino livre — viagem só pela dobra", "warn"); return; }
     const int tid = st.destSel;
     if (tid < 0) { toast("Alvo de dobra — viagem só pelo painel DOBRA", "warn"); return; }
     const Body& tgt = BODIES[tid], & prim = BODIES[st.primaryId];
     if (tid == st.primaryId) { toast(std::string("Você já está orbitando ") + tgt.nome, "warn"); return; }
     st.targetId = tid;
     st.wantAlign = true;
-    st.autoCam = false;
     if (tgt.parent == st.primaryId) {
         st.plan.type = "direct"; st.hasPlan = true;
         setPhase("tWait");
@@ -1315,14 +1533,131 @@ void launch(const char* mat, int crew, double fuelT, int o2days) {
     toast("Contagem regressiva: 3…");
 }
 
+// ---------- progressão — XP, órbitas e missões (persistido em progress.cfg) ----------
+Prog g_prog;
+// XP da primeira órbita por corpo, escalonado pela dificuldade (índice BODIES)
+static const int ORBIT_XP[10] = { 0, 60, 40, 10, 50, 80, 100, 150, 150, 20 };
+const Mission MISSIONS[] = {
+    { "PRIMEIRA ÓRBITA",    "Entrar em órbita da Terra",              25,  3, 'o' },
+    { "CAMINHADA EVA",      "Fazer uma saída espacial (EVA)",         50, -1, 'e' },
+    { "PISAR NA LUA",       "Pousar na Lua",                          120, 9, 'l' },
+    { "ÓRBITA DE VÊNUS",    "Entrar em órbita de Vênus",              150, 2, 'o' },
+    { "ÓRBITA DE MERCÚRIO", "Entrar em órbita de Mercúrio",           200, 1, 'o' },
+    { "ÓRBITA DE MARTE",    "Entrar em órbita de Marte",              150, 4, 'o' },
+    { "POUSO EM MARTE",     "Pousar em Marte",                        300, 4, 'l' },
+    { "ÓRBITA DE JÚPITER",  "Entrar em órbita de Júpiter",            250, 5, 'o' },
+    { "ÓRBITA DE SATURNO",  "Entrar em órbita de Saturno",            300, 6, 'o' },
+    { "ÓRBITA DE URANO",    "Entrar em órbita de Urano",              400, 7, 'o' },
+    { "ÓRBITA DE NETUNO",   "Entrar em órbita de Netuno",             400, 8, 'o' },
+};
+const int N_MISSIONS = (int)(sizeof(MISSIONS) / sizeof(MISSIONS[0]));
+// eventos p/ a UI (toast + FX de partículas): fila simples de até 4
+static char   g_evtName[4][80]; static int g_evtXp[4];
+static bool   g_evtAch[4]; static int g_evtN = 0;
+static void progEvt(const char* name, int xp, bool ach) {
+    if (g_evtN >= 4) return;
+    snprintf(g_evtName[g_evtN], 80, "%s", name);
+    g_evtXp[g_evtN] = xp; g_evtAch[g_evtN] = ach; g_evtN++;
+}
+bool progEvent(char* name, int* xp, bool* ach) {
+    if (g_evtN <= 0) return false;
+    snprintf(name, 80, "%s", g_evtName[0]); *xp = g_evtXp[0]; *ach = g_evtAch[0];
+    for (int i = 1; i < g_evtN; i++) {
+        memcpy(g_evtName[i - 1], g_evtName[i], 80);
+        g_evtXp[i - 1] = g_evtXp[i]; g_evtAch[i - 1] = g_evtAch[i];
+    }
+    g_evtN--;
+    return true;
+}
+void progSave() {
+    FILE* f = fopen("progress.cfg", "w");
+    if (!f) return;
+    fprintf(f, "xp=%.2f\nunlock=%d\neva=%d\n", g_prog.xp, (int)g_prog.warpUnlocked, (int)g_prog.eva);
+    for (int i = 1; i < 10; i++) fprintf(f, "orbit.%d=%d\nland.%d=%d\n", i, (int)g_prog.orbited[i], i, (int)g_prog.landed[i]);
+    for (int i = 0; i < N_MISSIONS; i++) fprintf(f, "mis.%d=%d\n", i, (int)g_prog.mission[i]);
+    fclose(f);
+}
+void progLoad() {
+    FILE* f = fopen("progress.cfg", "r");
+    if (!f) return;
+    char k[32]; double dv; int v;
+    while (fscanf(f, "%31[^=]", k) == 1) {
+        if (!strcmp(k, "xp") && fscanf(f, "=%lf\n", &dv) == 1) { g_prog.xp = dv; continue; }
+        if (fscanf(f, "=%d\n", &v) != 1) break;
+        if (!strncmp(k, "orbit.", 6)) { const int i = atoi(k + 6); if (i >= 1 && i < 10) g_prog.orbited[i] = v; }
+        else if (!strncmp(k, "land.", 5)) { const int i = atoi(k + 5); if (i >= 1 && i < 10) g_prog.landed[i] = v; }
+        else if (!strncmp(k, "mis.", 4)) { const int i = atoi(k + 4); if (i >= 0 && i < N_MISSIONS) g_prog.mission[i] = v; }
+        else if (!strcmp(k, "unlock")) g_prog.warpUnlocked = v;
+        else if (!strcmp(k, "eva")) g_prog.eva = v;
+    }
+    fclose(f);
+}
+void progReset() {               // F3: zera XP/missões/conquista p/ re-testar
+    g_prog = Prog();
+    progSave();
+}
+// premia uma missão; se Urano+Netuno estão completos, dispara a conquista
+// que libera a dobra e todos os faróis
+static void progCheckAch() {
+    if (g_prog.warpUnlocked) return;
+    int u = -1, n = -1;
+    for (int i = 0; i < N_MISSIONS; i++) {
+        if (MISSIONS[i].body == 7) u = i;
+        if (MISSIONS[i].body == 8) n = i;
+    }
+    if (u >= 0 && n >= 0 && g_prog.mission[u] && g_prog.mission[n]) {
+        g_prog.warpUnlocked = true;
+        g_prog.xp += 1000;
+        progEvt("DESBRAVADOR DO SISTEMA EXTERIOR", 1000, true);
+    }
+}
+static void progMission(char kind, int body) {
+    for (int i = 0; i < N_MISSIONS; i++) {
+        const Mission& m = MISSIONS[i];
+        if (g_prog.mission[i] || m.kind != kind || m.body != body) continue;
+        g_prog.mission[i] = true;
+        g_prog.xp += m.xp;
+        progEvt(m.nome, m.xp, false);
+    }
+    progCheckAch();
+    progSave();
+}
+// chamado no postStep: órbita/pouso/EVA viram XP e completam missões
+void progStep() {
+    if (st.over) return;
+    if (st.phase == "orbit" && st.primaryId >= 1 && st.primaryId < 10) {
+        const int p = st.primaryId;
+        if (!g_prog.orbited[p]) {
+            g_prog.orbited[p] = true;
+            g_prog.xp += ORBIT_XP[p];
+            char nb[80]; snprintf(nb, sizeof nb, "PRIMEIRA ÓRBITA DE %s", BODIES[p].nome);
+            progEvt(nb, ORBIT_XP[p], false);
+            progSave();
+        }
+        progMission('o', p);
+    }
+    if (st.phase == "landed" && st.primaryId >= 1 && st.primaryId < 10) {
+        g_prog.landed[st.primaryId] = true;
+        progMission('l', st.primaryId);
+    }
+    if (st.eva && !g_prog.eva) {
+        g_prog.eva = true;
+        progMission('e', -1);
+    }
+}
 void simReset() {
-    const bool infF = st.infFuel, infO = st.infO2;
+    const bool infF = st.infFuel, infO = st.infO2, nHt = st.noHeat;
     const double pm = st.probeMul;
     st = St();
-    st.infFuel = infF; st.infO2 = infO;
+    st.infFuel = infF; st.infO2 = infO; st.noHeat = nHt;
     st.probeMul = pm;
     trajHit.on = false; trajN = 0; trajMinRef = 1e300;
     ephem(0);
+    // posição inicial idêntica ao boot: nave na plataforma da Terra —
+    // sem isso pos=(0,0,0) deixava a nave na origem (Sol) e a câmera
+    // enquadrava nave↔Terra a 1 UA, abrindo num zoom galáctico
+    st.pos.copy(BP[3]).add(Vec3(BODIES[3].r + 10, 0, 0));
+    st.vel.copy(BV[3]);
 }
 
 // ============================================================================
@@ -1345,8 +1680,14 @@ WarpDest WARP_DESTS[] = {
     { "sirius",    "Sirius",                  "8,61 al — mais brilhante do céu",-1,  8.611*LY_M,  1.70, 1.46e7,  3.06*MU_SUN,    0xd0e2ff },
     { "vega",      "Vega",                    "25,0 al — antiga estrela polar",-1,   25.04*LY_M,  2.40, 2.10e7,  2.14*MU_SUN,    0xa8c8ff },
     { "betelgeuse","Betelgeuse",              "548 al — supergigante vermelha",-1,   548.0*LY_M,  3.20, 6.40e8,  16.5*MU_SUN,    0xff5838 },
-    { "centro",    "Centro Galáctico",        "26.673 al — Sgr A*",            -1,   26673.0*LY_M,4.30, 1.50e10, 4.15e6*MU_SUN,  0xff9fd0 },
-    { "andromeda", "Andrômeda (M31)",         "2,54 Mal — galáxia espiral",    -1,   2.537e6*LY_M,5.30, 7.50e10, 1.2e12*MU_SUN,  0xcfa8ff },
+    { "centro",    "Centro Galáctico",        "26.673 al — Sgr A*",            -1,   26673.0*LY_M,4.30, 1.50e10, 4.15e6*MU_SUN,  0xff9fd0, 0 },
+    { "andromeda", "Andrômeda (M31)",         "2,54 Mal — galáxia espiral",    -1,   2.537e6*LY_M,5.30, 7.50e10, 1.2e12*MU_SUN,  0xcfa8ff, 0 },
+    // Gaia BH3 — buraco negro estelar mais massivo conhecido na Via Láctea
+    // (33 M☉, binário adormecido em Aquila, medido pela sonda Gaia/EDR3 em
+    // 2024 a 590 pc ≈ 1.926 al). horiz = r_s ≈ 97,5 km;
+    // rVis aqui é o raio externo do disco de acreção residual (~22 r_s)
+    { "gaiabh3",   "Gaia BH3",                "1.926 al — buraco negro, 33 M☉",-1,   1926.0*LY_M, 2.85, 2.20e6,  33.0*MU_SUN,    0x9fd4ff,
+      2 * 33.0 * 1.3271244e20 / (299792458.0 * 299792458.0), 1.0e8 },
 };
 const int N_WARP_DESTS = (int)(sizeof(WARP_DESTS) / sizeof(WARP_DESTS[0]));
 
@@ -1416,6 +1757,24 @@ double warpDestSOI(const WarpDest& d) {
     return d.dist * std::pow(std::max(d.mu, 1.0) / MU_SUN, 0.4);
 }
 
+// raio de desengate da dobra — a nave para a warpSafeR·0.5 do centro.
+// Estrelas: a chegada É o limite térmico seguro — parada onde o casco
+// equilibra ~60 °C (o suporte de vida rejeita até ~80 °C); aproximar mais
+// é só a motor, com alertas. O rArr explícito só pode afastar, nunca letal.
+double warpSafeR(const WarpDest& d) {
+    if (d.bodyId >= 0) return std::max(BODIES[d.bodyId].r * 8.0, 2e7);
+    const double teff = starTempK(d);
+    if (teff > 0) {
+        double r = 2.0 * d.rVis * teff * teff / (2.0 * 333 * 333);
+        r = std::max(r, d.mu / (0.3 * C_LIGHT * 0.3 * C_LIGHT) * 1.2);  // órbita subluminal
+        if (d.rArr > 0) r = std::max(r, d.rArr);
+        return r;
+    }
+    if (d.rArr > 0) return d.rArr;                                     // BH3: 1e8 → 50 mil km
+    double r = std::max(d.rVis * 20.0, std::min(30.0 * AU, warpDestSOI(d) * 0.5));
+    return std::max(r, d.mu / (0.3 * C_LIGHT * 0.3 * C_LIGHT) * 1.2);    // órbita subluminal
+}
+
 // zona de influência do farol: dentro dela ele vira o primário local
 double primZone(const WarpDest& d) { return std::min(30.0 * AU, warpDestSOI(d)); }
 
@@ -1438,17 +1797,20 @@ const Body& primBody() {
     if (st.primBcn < 0) return BODIES[st.primaryId];
     static Body bcBody;
     const WarpDest& wd = WARP_DESTS[st.primBcn];
-    const bool star = wd.mu > 1e18;
+    const bool bh = wd.horiz > 0;
+    const bool star = wd.mu > 1e18 && !bh;
     bcBody.id = wd.id; bcBody.nome = wd.nome;
-    bcBody.mu = wd.mu; bcBody.r = wd.rVis;
+    bcBody.mu = wd.mu; bcBody.r = bh ? wd.horiz : wd.rVis;
     bcBody.a = wd.dist; bcBody.T = 0; bcBody.omega = 0;
     bcBody.parent = -1; bcBody.rot = 0; bcBody.ang0 = wd.ang;
     bcBody.solid = false; bcBody.giant = false;
     bcBody.color = wd.color;
     bcBody.rho0 = 0; bcBody.H = 0;
-    bcBody.atmo = star ? "plasma estelar" : nullptr;
+    bcBody.atmo = star ? "plasma estelar" : (bh ? "—" : nullptr);
     bcBody.eva = "n";
-    bcBody.evaWhy = star ? "fotosfera incineradora" : "sem suporte à EVA";
+    bcBody.evaWhy = star ? "fotosfera incineradora"
+                  : bh ? "horizonte de eventos — quem entra não sai"
+                  : "sem suporte à EVA";
     bcBody.temp = nullptr;
     bcBody.soi = warpDestSOI(wd); bcBody.landAlt = 0;
     return bcBody;
@@ -1457,7 +1819,7 @@ Vec3 primPosEff() { return st.primBcn >= 0 ? warpDestPosI(st.primBcn) : BP[st.pr
 Vec3 primVelEff() { return st.primBcn >= 0 ? Vec3(0, 0, 0) : BV[st.primaryId]; }
 void relToPrim(Vec3& r, Vec3& v) { r.copy(st.pos).sub(primPosEff()); v.copy(st.vel).sub(primVelEff()); }
 
-double warpRemainingM() { return st.pos.dist(warpDestPos()); }
+double warpRemainingM() { return st.freeNav ? HUGE_VAL : st.pos.dist(warpDestPos()); }
 
 void warpEngage() {
     if (st.phase == "pre" || st.phase == "count" || st.phase == "landed" || st.over) {
@@ -1467,6 +1829,14 @@ void warpEngage() {
     if (st.warpArrived) { st.warpArrived = false; st.warpDistM = 0; }
     st.warpDist0 = warpRemainingM();
     st.warpOn = true;
+    if (st.freeNav) {
+        // dobra livre — o rumo é a velocidade no instante do engate (a nave
+        // "aponta" pela trajetória); travado aqui, segue linha reta
+        if (st.vel.lenSq() > 1) st.warpDir.copy(st.vel).norm();
+        else if (st.thrustDir.lenSq() > 1e-3) st.warpDir.copy(st.thrustDir).norm();
+        toast(std::string("Bolha engajada — rumo livre · v = ") + std::to_string((int)st.warpVTarget) + "c", "warn");
+        return;
+    }
     toast(std::string("Bolha engajada — alvo v = ") + std::to_string((int)st.warpVTarget) + "c · " + warpDest().nome, "warn");
 }
 
@@ -1484,25 +1854,27 @@ void updateWarp(double sim, double dtReal) {
     if (std::fabs(st.warpV - goal) < 1e-4) st.warpV = goal;
 
     if (st.warpV > 0 && !st.warpArrived) {
+        if (st.freeNav) {
+            // rumo livre — linha reta na direção travada no engate; nunca
+            // "chega": o piloto desengata quando quiser (estrelas no caminho
+            // ainda puxam gravidade e podem incinerar — física normal)
+            const double ds = st.warpV * C_LIGHT * sim;
+            st.pos.addScaled(st.warpDir, ds);
+            st.warpDistM += ds;
+            st.warpT += sim;
+        } else {
         // rumo corrigido a cada passo para o destino (concessão de gameplay —
         // no JS o curso é uma linha reta; aqui o alvo pode estar em órbita)
         Vec3 to; to.copy(warpDestPos()).sub(st.pos);
         const double rem = to.len();
         if (rem > 1) st.warpDir.copy(to).mul(1.0 / rem);
 
-        // chegada — em corpos reais o limiar é proporcional ao raio; em faróis
-        // é a zona de influência (≤30 UA) para a nave já desengatar voando
-        // normal. Em warp de tempo alto um passo cobre ~1e13 m: capar o
-        // deslocamento na borda do limiar para não saltar sobre o destino
+        // chegada — a dobra SÓ desengata onde é seguro: warpSafeR já inclui o
+        // piso térmico das estrelas (~60 °C de equilíbrio de casco). Em warp
+        // de tempo alto um passo cobre ~1e13 m: capar o deslocamento na borda
+        // do limiar para não saltar sobre o destino
         const WarpDest& d = warpDest();
-        double rArr;
-        if (d.bodyId >= 0) {
-            rArr = std::max(BODIES[d.bodyId].r * 8.0, 2e7);
-        } else {
-            rArr = std::max(d.rVis * 20.0, std::min(30.0 * AU, warpDestSOI(d) * 0.5));
-            // órbita de chegada sempre subluminal (v_circ < 0,3 c)
-            rArr = std::max(rArr, d.mu / (0.3 * C_LIGHT * 0.3 * C_LIGHT) * 1.2);
-        }
+        const double rArr = warpSafeR(d);
         double ds = st.warpV * C_LIGHT * sim;         // metros (tempo sim)
         if (rem <= ds + rArr * 0.9) ds = std::max(0.0, rem - rArr * 0.5);
         st.pos.addScaled(st.warpDir, ds);
@@ -1512,10 +1884,28 @@ void updateWarp(double sim, double dtReal) {
         if (st.pos.dist(warpDestPos()) <= rArr) {
             st.warpArrived = true;
             st.warpOn = false;
+            // solta a bolha de uma vez: a gravidade do destino só volta
+            // com warpV < 0,5 — deixar decair de ~mil c devagar deixava a
+            // nave balística por milhões de s-sim e ela escapava do poço
+            st.warpV = 0.4;
             if (d.bodyId >= 0) {
-                st.vel.copy(BV[d.bodyId]);            // co-move com o corpo
+                // inserção orbital como nos faróis — chegar co-movendo (vel
+                // relativa zero) deixava a nave despencar no corpo: em
+                // timewarp alto a queda de ~20 mil km fechava num frame e a
+                // missão terminava em IMPACTO logo após "Destino alcançado"
+                const Body& b = BODIES[d.bodyId];
+                Vec3 u; u.copy(warpDestPos()).sub(st.pos);
+                const double rr = std::max(b.r + 1.0, u.len()); u.mul(1.0 / rr);
+                const double vc = std::sqrt(b.mu / rr);
+                st.vel.copy(BV[d.bodyId]);
+                st.vel.x -= u.z * vc; st.vel.z += u.x * vc;
                 st.primaryId = d.bodyId;
                 st.targetId = d.bodyId;
+                st.primBcn = -1;
+                if (phaseIs({ "cruise","escape","tWait","tBurn" })) setPhase("orbit");
+                char ob[160];
+                std::snprintf(ob, sizeof ob, "Órbita circular a %.0f km — %s", (rr - b.r) / 1e3, b.nome);
+                toast(ob, "warn");
             } else if (d.mu > 0) {
                 // inserção orbital: velocidade circular no raio de chegada,
                 // tangente no plano eclíptico — antes a nave parava em vel=0
@@ -1527,16 +1917,24 @@ void updateWarp(double sim, double dtReal) {
                 st.primBcn = st.warpDestId;
                 if (phaseIs({ "cruise","escape","tWait","tBurn" })) setPhase("orbit");
                 char ob[160];
-                std::snprintf(ob, sizeof ob, "Órbita circular a %.1f UA — %s", rr / AU, d.nome);
+                if (rr < 0.05 * AU)
+                    std::snprintf(ob, sizeof ob, "Órbita circular a %.0f km — %s", rr / 1e3, d.nome);
+                else
+                    std::snprintf(ob, sizeof ob, "Órbita circular a %.1f UA — %s", rr / AU, d.nome);
                 toast(ob, "warn");
+                if (starTempK(d) > 0)
+                    toast("Desengate no limite térmico seguro — aproximar mais é por sua conta", "warn");
             } else {
                 st.vel.set(0, 0, 0);                  // farol: para no espaço
             }
             toast(std::string("Destino alcançado: ") + d.nome, "warn");
         }
+        }
     }
 
     // energia exótica ∝ v² → zero inativa; recalcula quando v estabiliza
+    progStep();
+
     if (st.warpV < 0.005) st.exoticKg = 0;
     else if (st.warpOn && std::fabs(st.warpV - st.warpVTarget) < 0.5
              && std::fabs(st.warpV - st._exKey) > 0.01) {

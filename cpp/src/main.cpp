@@ -65,6 +65,7 @@ static void onKey(int vk, bool down) {
         if (down && !g_key[vk]) {
             if (vk == VK_ESCAPE) uiPause = false;
             else if (vk == VK_F11) toggleFullscreen();
+            else if (vk == VK_F3) uiToggleAdmin();   // F3 cobre até o menu do ESC
         }
         g_key[vk] = down;
         return;
@@ -75,16 +76,23 @@ static void onKey(int vk, bool down) {
             if (vk == VK_RETURN || vk == VK_SPACE) uiStartGame();
             else if (vk == VK_F11) toggleFullscreen();
             else if (vk == VK_ESCAPE) uiPause = true;
+            else if (vk == VK_F3) uiToggleAdmin();
         }
         g_key[vk] = down;
         return;
     }
     if (down && !g_key[vk]) {
-        if (vk >= '1' && vk <= '9') setWarpIdx(vk - '1');
+        // multiplicadores de tempo: só os liberados no painel F3 (admTwOk)
+        if (vk >= '1' && vk <= '9') { if (admTwOk(vk - '1')) setWarpIdx(vk - '1'); }
         switch (vk) {
-        case '0': setWarpIdx(N_WARPS - 1); break;
-        case VK_OEM_PLUS: case VK_ADD: setWarpIdx(st.warpIdx + 1); break;
-        case VK_OEM_MINUS: case VK_SUBTRACT: setWarpIdx(st.warpIdx - 1); break;
+        case '0': { int i = N_WARPS - 1; while (i > 0 && !admTwOk(i)) i--; setWarpIdx(i); break; }
+        case VK_OEM_PLUS: case VK_ADD: {
+            int i = st.warpIdx; while (i < N_WARPS - 1 && !admTwOk(i + 1)) i++;
+            setWarpIdx(i + 1); break; }
+        case VK_OEM_MINUS: case VK_SUBTRACT: {
+            int i = st.warpIdx; while (i > 0 && !admTwOk(i - 1)) i--;
+            setWarpIdx(i - 1); break; }
+        case VK_F3: uiToggleAdmin(); break;
         case 'X': cutEngine(); break;
         case 'Z': st.throttle = 1; if (!st.ap) st.thrCmd = 1; break;
         case 'L': if (st.phase == "pre") launch(uiMat, uiCrew, uiFuelT, uiO2d); break;
@@ -599,6 +607,39 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
             int nStep = 0;
             while (simAcc >= SIM_DT && nStep < 6) { simStep(SIM_DT); simAcc -= SIM_DT; nStep++; }
             if (simAcc > SIM_DT) simAcc = 0;          // travou um quadro longo: não acumula atraso
+            // AGUARDANDO JANELA: a espera pela janela de Hohmann pode levar
+            // dias de sim (Lua ~10 d; Marte ~26 meses). Sem auto-warp o jogo
+            // ficava meses/minutos reais parado — só saía se o jogador
+            // subisse a ×1k na mão. Enquanto espera, sobe ao maior
+            // multiplicador liberado no F3; ao sair da fase, restaura o warp
+            // que o jogador tinha escolhido
+            {
+                static int g_waitWarp = -1;
+                if (st.phase == "tWait") {
+                    if (g_waitWarp < 0) g_waitWarp = st.warpIdx;
+                    int i = N_WARPS - 1; while (i > 0 && !admTwOk(i)) i--;
+                    // espera local (Lua, etc.): o warp FREIA conforme o T-0 da
+                    // janela — ela sempre chega em ~5 s reais de tela, sem o
+                    // salto de "mal entrou em órbita e já está a caminho".
+                    // Espera heliocêntrica (dias/meses) mantém o boost máximo
+                    if (st.primaryId != 0) {
+                        bool wok; const double wt = windowTime(wok);
+                        if (wok && wt > 0) { while (i > 0 && wt / (double)WARPS[i] < 5.0) i--; }
+                        else i = std::min(i, 4);
+                        if (i < 2) i = 2;               // piso ×50 — a sonda pode
+                        while (i > 0 && !admTwOk(i)) i--;// atrasar além do T-0
+                    }
+                    if (st.warpIdx != i) setWarpIdx(i);
+                } else if (g_waitWarp >= 0) {
+                    // a queima de saída também fica assistível (≤×100); o warp
+                    // escolhido pelo jogador só volta no cruzeiro
+                    if (st.phase == "tBurn") { if (st.warpIdx > 3) setWarpIdx(3); }
+                    else {
+                        if (st.warpIdx != g_waitWarp) setWarpIdx(g_waitWarp);
+                        g_waitWarp = -1;
+                    }
+                }
+            }
             sasUpdate();
             // previsão de trajetória na cadência do JS (espaça conforme o warp)
             trajAcc -= dt;
@@ -669,9 +710,49 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
                     st.warpV = st.warpVTarget * 0.85; // bypass da rampa p/ a captura
                     st.warpDist0 = warpRemainingM();
                 }
+                if (strstr(ws, "ramp")) {            // engata SEM bypass — a rampa
+                    st.warpOn = true;                // real é onde o XP congelava
+                    st.warpDist0 = warpRemainingM();
+                }
+                if (strstr(ws, "thr")) {             // motor a 50% prograde — p/
+                    st.throttle = 0.5;               // testar empuxo perto do farol
+                    st.burnMode = "pro";
+                }
+                if (strstr(ws, "reentry")) {         // reentrada terrestre ~90 km
+                    const Body& e = BODIES[3];       // a velocidade orbital —
+                    ephem(st.clock);                 // p/ ver o aquec. aerodinâmico
+                    st.pos.copy(BP[3]).addScaled(Vec3(1, 0, 0), e.r + 90e3);
+                    st.vel.copy(BV[3]).add(Vec3(0, 0, std::sqrt(e.mu / (e.r + 90e3)) * 0.97));
+                    st.primaryId = 3; st.ap = false; st.phase = "cruise";
+                }
+                if (strstr(ws, "free")) {             // destino livre — a dobra
+                    st.freeNav = true;                // segue o rumo da nave
+                    st.selIsWarp = false; st.destSel = -1;
+                    st.targetId = st.primaryId;
+                    if (st.vel.lenSq() > 1) st.warpDir.copy(st.vel).norm();
+                }
                 if (strstr(ws, "fast")) setWarpIdx(10);   // ×500k p/ testar chegada
+                {   const char* wv = strstr(ws, "w=");    // w=N — índice de warp p/ o teste
+                    if (wv) setWarpIdx(atoi(wv + 2)); }
+                const char* tp = strstr(ws, "tp=");
+                if (tp) {                                 // teleporta p/ órbita do farol a <m>
+                    const WarpDest& wd2 = WARP_DESTS[st.warpDestId];
+                    const Vec3 bp = warpDestPosI(st.warpDestId);
+                    const double rr = atof(tp + 3);
+                    st.pos.copy(bp).addScaled(Vec3(1, 0, 0), rr);
+                    st.pos.y = rr * 0.35;                 // fora do plano do disco p/ a captura
+                    st.vel = Vec3(0, 0, -std::sqrt(wd2.mu / st.pos.dist(bp)));
+                    st.primaryId = 0; st.primBcn = st.warpDestId;
+                    st.phase = "orbit";
+                }
+            }
+            if (strstr(getenv("SPACE_WARPSHOT"), "dbg") && fn4 % 30 == 0) {
+                fprintf(stderr, "f%d ph=%s ap=%d thrCmd=%.2f throttle=%.2f fuel=%.0f warpV=%.3f wantAlign=%d tgt=%d primBcn=%d\n",
+                    fn4, st.phase.c_str(), (int)st.ap, st.thrCmd, st.throttle, st.fuel,
+                    st.warpV, (int)st.wantAlign, st.targetId, st.primBcn);
             }
             if (strstr(getenv("SPACE_WARPSHOT"), "esc") && fn4 == 40) uiPause = true;
+            if (strstr(getenv("SPACE_WARPSHOT"), "info") && fn4 == 45) uiSetCpInfo(true);
             if (strstr(getenv("SPACE_WARPSHOT"), "nopan") && fn4 == 100) uiWarp = false;
             {   // clk=x,y — clique sintético p/ testar botões do painel
                 const char* cl = strstr(getenv("SPACE_WARPSHOT"), "clk=");
@@ -689,8 +770,23 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
             if (fn5 == 2) {
                 const int si = atoi(getenv("SPACE_MENUSHOT"));
                 if (si < 0) { st.warpDestId = -si; st.selIsWarp = WARP_DESTS[st.warpDestId].bodyId < 0; st.destSel = -1; }
-                else if (si > 0) { st.destSel = si; st.targetId = si; st.selIsWarp = false;
+                if (strstr(getenv("SPACE_MENUSHOT"), "adm")) uiToggleAdmin();
+                if (strstr(getenv("SPACE_MENUSHOT"), "combo")) uiSetComboDbg(1);
+                if (strstr(getenv("SPACE_MENUSHOT"), "scroll")) uiScrollDest(1e6f);
+                if (strstr(getenv("SPACE_MENUSHOT"), "mis")) uiToggleMissions();
+                if (strstr(getenv("SPACE_MENUSHOT"), "fx")) uiAchTest();
+                if (si > 0) { st.destSel = si; st.targetId = si; st.selIsWarp = false;
                     for (int k = 0; k < N_WARP_DESTS; k++) if (WARP_DESTS[k].bodyId == si) st.warpDestId = k; }
+            }
+            if (strstr(getenv("SPACE_MENUSHOT"), "rst")) {
+                if (fn5 == 10) { st.clock = 5e7; ephem(st.clock); }  // simula fim de missão
+                if (fn5 == 30) simReset();                          // REINICIAR
+            }
+            if (fn5 == 6 && strstr(getenv("SPACE_MENUSHOT"), "dump")) uiDumpBtns();
+            if (fn5 == 6) {   // clk=x,y — após o painel F3 já ter registrado os botões
+                const char* cl = strstr(getenv("SPACE_MENUSHOT"), "clk=");
+                float cx2, cy2;
+                if (cl && sscanf(cl + 4, "%f,%f", &cx2, &cy2) == 2) uiClick(cx2, cy2);
             }
             if (fn5 == 140) { gfxScreenshot("shot_menu.png"); PostQuitMessage(0); }
         }
@@ -733,7 +829,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
             fn++; realT += dt;
             static const bool manual = getenv("SPACE_FLYMANUAL") != nullptr;
             if (manual) { flyManual(ff, realT, status); continue; }
-            if (st.warpIdx != wantWarp) setWarpIdx(wantWarp);
+            if (st.warpIdx != wantWarp && st.phase != "tWait" && st.phase != "tBurn") setWarpIdx(wantWarp);
             if (fn % 120 == 0) status("...");
             // captura ~1 s depois de cada troca de fase: a nave tem de estar na tela
             static std::string lastPh; static double shotAt = -1; static int shotN = 0;

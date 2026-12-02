@@ -86,6 +86,7 @@ struct St {
     std::string phase = "pre";
     bool over = false;
     double met = 0, clock = 0, countT = 0;
+    double clockShip = 0;   // tempo próprio acumulado da nave (τ, dilatação)
     Vec3 pos, vel;
     double mass = 0, fuel = 0, fuelMax = 500e3, fMax = F_BASE, dryMass = 22000;
     Vec3 thrustDir{ 1,0,0 };
@@ -104,6 +105,7 @@ struct St {
     int warpIdx = 0;
     int focusId = -1;             // -1 = nave
     bool o2warned = false;
+    bool heatWarned = false;   // toast "casco superaquecendo" já emitido
     std::string lastSOI;
     double minAlt = 1e300;
     bool userPicked = false;
@@ -113,6 +115,7 @@ struct St {
     bool helmet = false;
     bool wantAlign = false, aligning = false, autoCam = true;
     bool infFuel = true, infO2 = true;   // enquanto em desenvolvimento: O₂ infinito
+    bool noHeat = false;                 // F3: tolera qualquer temperatura (testes)
     double probeMul = 1;
     double extT = 5, cabT = 21;
     bool sas = true;
@@ -123,7 +126,7 @@ struct St {
     int _probeN = 0, _burnDir = 1;
     double _cruiseDvMag = -1;   // último Δv calculado pelo solver de cruzeiro (debug)
     int _cruiseWhy = -1;        // último caminho do solver (debug)
-    double _corrRem = 0, _tWaitEval = -1e9;   // queima de correção armada (m/s restantes)
+    double _corrRem = 0, _tWaitEval = -1e9, _tWaitSince = -1e9;   // correção armada + entrada no tWait
     Vec3 _corrDir;
     bool _pmLastOk = false; double _pmLastD = 1e300;
     double _gx = 0, _gz = 0, _drag = 0, _thr = 0, _altDrag = 0, _ax = 0, _az = 0;
@@ -133,6 +136,8 @@ struct St {
     // true → o alvo marcado é um farol de dobra (warpDestId em WARP_DESTS);
     // false → o alvo marcado é um corpo (destSel/targetId em BODIES)
     bool selIsWarp = false;
+    // true → "espaço livre": sem destino — a dobra segue o rumo atual da nave
+    bool freeNav = false;
     // fim de missão (UI lê)
     std::string ovTitle, ovMsg, ovCls;
     // botões contextuais (UI lê)
@@ -165,9 +170,13 @@ struct WarpDest {
     double   rVis;      // raio visual/físico (m) — esfera emissiva p/ estrelas
     double   mu;        // parâmetro gravitacional GM (m³/s²) — faróis puxam de verdade
     unsigned color;
+    double   horiz;     // raio do horizonte de eventos r_s = 2GM/c² (m); 0 = não é buraco negro
+    double   rArr;      // raio de desengate da dobra (m); 0 = heurística padrão.
+                        // A nave para a rArr·0.5 do centro — BH3: 1e8 → 50 mil km
 };
 extern WarpDest WARP_DESTS[];
 extern const int N_WARP_DESTS;
+double warpSafeR(const WarpDest& d);   // raio de desengate seguro da dobra (m)
 extern const double C_LIGHT, LY_M;
 
 // física da bolha — port direto de DobraEspacial/js/physics.js
@@ -265,3 +274,23 @@ void setInfFuel(bool on);
 void refuel();
 void launch(const char* mat, int crew, double fuelT, int o2days);
 void simReset();
+
+// ---------- progressão — XP, órbitas visitadas e missões (progress.cfg) ----------
+struct Prog {
+    double xp = 0;            // total acumulado
+    bool orbited[10] = {};    // primeira órbita de cada corpo (1..9)
+    bool landed[10] = {};     // pouso por corpo
+    bool eva = false;         // já fez uma saída EVA
+    bool mission[16] = {};    // missões concluídas (índice em MISSIONS)
+    bool warpUnlocked = false;// conquista Urano+Netuno → DOBRA + todos os faróis
+    double xpNav = 0;         // metros navegados p/ XP passivo (fora de dobra)
+};
+extern Prog g_prog;
+struct Mission { const char* nome; const char* desc; int xp; int body; char kind; };
+extern const Mission MISSIONS[];
+extern const int N_MISSIONS;
+void progLoad();                       // lê progress.cfg
+void progSave();                       // grava progress.cfg
+bool progEvent(char* name, int* xp, bool* ach);
+void progReset();  // consome o próximo evento p/ o FX
+void progStep();                       // detecta órbita/pouso/EVA → premia (chamado no postStep)

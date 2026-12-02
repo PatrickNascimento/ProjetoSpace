@@ -1188,6 +1188,18 @@ Formato: ≥10⁷ m/s → `2.92e+08 km/s (975c)`; abaixo, km/s ou m/s normal.
 Foi o número que denunciou o bug da estilingue: leu **−1,5·10⁹ m/s** —
 a nave fugindo a 5.000c.
 
+### 26.4 A leitura que "congelava"
+
+A `Velocidade rel.` e a linha de km/h mostravam só a velocidade
+**cinemática** `st.vel` — em dobra, é a bolha que desloca a nave, então
+a poucos anos-luz da Terra as duas leituras paravam de contar. Agora
+ambas leem a velocidade efetiva `v⃗_nave + warpV·c·warpDir`: a 97,5c de
+rampa a telemetria leu `2,92e+07 km/s (97,5c)` e a linha de baixo
+`105 bilhões de km/h` — sempre coerente e sempre contando. De brinde,
+`fmtVel` ganhou notação `(%.3gc)` acima de 10⁹ m/s e `fmtKmJ` o tier em
+anos-luz — antes a "Distância da Terra" imprimia "125 milhões de UA" e
+a quebra de linha empurrava as linhas seguintes para fora do painel.
+
 ---
 
 ## Capítulo 27 — O modelo unificado de alvo
@@ -1231,6 +1243,36 @@ desabilita o engate.
 - A fase `orbit` do AP exige alvo-corpo
 - Ao lançar com farol marcado, `targetId` recai sobre a Terra — nunca
   indexa `WARP_DESTS` por engano
+- A altura da lista conta os faróis dinamicamente — ao entrar o 11º
+  destino o scroll já alcançava a última linha (antes o `nRows` fixo
+  escondia o Gaia BH3)
+
+### 27.5 O painel flutuante
+
+O painel de dobra virou uma **janela flutuante**: a barra de título
+arrasta para qualquer ponto da tela (integrada ao sistema de drag, com
+offset de agarre), um botão **▸/▾** expande/recolhe a telemetria e os
+avisos — compacto mostra só destino, velocidades e ENGATAR. O ✕ fecha.
+
+Quando a rota está marcada e a bolha pode ser engatada, o botão DOBRA
+da barra de ações ganha o **cometa de luz** — o mesmo efeito do
+"INICIAR MISSÃO" da abertura: 14 pontos ciano com cauda correndo o
+contorno, via `glowBorder` animado pelo `uiClock`. O critério é
+centralizado em `warpCanEngage()` — o brilho só pulsa quando o ENGATAR
+funcionaria de verdade.
+
+Duas armadilhas de clique que a janela trouxe: o engolidor de arraste
+dentro do painel fazia o `WM_LBUTTONUP` pular o `uiClick` (todos os
+botões do painel "morriam") — o clique agora dispara sempre que o mouse
+se moveu <6px entre down/up, e o `uiClick` itera os botões de trás para
+frente, ignorando os que estão por baixo do painel.
+
+### 27.6 O menu do ESC ganhou REINICIAR
+
+`ESC → REINICIAR` chama `simReset()` (volta à fase `pre` com nave na
+plataforma, preservando os cheats), fecha painéis, recoloca a janela
+flutuante no centro, zera o scroll da lista e devolve a câmera à vista
+inicial — missão nova sem fechar o jogo.
 
 ---
 
@@ -1276,7 +1318,176 @@ cada feature deste livro foi verificada visualmente.
 
 ---
 
-## Capítulo 30 — Limitações honestas da Parte II
+---
+
+## Capítulo 30 — Gaia BH3: um buraco negro de verdade
+
+O décimo-primeiro destino da tabela de dobra não é uma estrela — é o
+**buraco negro estelar mais massivo já encontrado na Via Láctea**, medido
+pela sonda Gaia (EDR3, anúncio de 2024): um objeto de ~33 M☉ num binário
+adormecido em Aquila, a ~1.926 al do Sol. No jogo ele fica na distância
+medida real — **1.926 al** —
+na direção entre Vega e Betelgeuse.
+
+### Os dados reais
+
+| Grandeza | Valor | Como entra no jogo |
+|---|---|---|
+| Massa | 33 M☉ | μ = 4,38×10²¹ m³/s² — puxa como qualquer corpo |
+| Raio de Schwarzschild | r_s = 2GM/c² ≈ **97,5 km** | o campo `horiz` do farol |
+| Esfera de fótons | 1,5·r_s ≈ 146 km | aviso de alerta |
+| ISCO real | 6·GM/c² = 3·r_s ≈ 292 km | última órbita circular estável |
+| ISCO no jogo | alerta abaixo de 6·r_s ≈ 585 km | margem conservadora de 2× |
+| Disco de acreção | ρ ∈ [2,5·r_s, ~22·r_s] ≈ [244, 2.200] km | travessia → INCINERADA |
+| Sombra | ≈ 2,6·r_s ≈ 254 km | a esfera negra renderizada |
+| Chegada de dobra | **50.000 km ≈ 510·r_s** | `rArr = 1e8`, para em rArr·0,5 |
+| Estado real | binário **adormecido** | no jogo ganhou um disco residual (licença audaciosa) |
+
+O `WarpDest` ganhou o campo `horiz` (0 = farol normal). Para o Gaia BH3,
+`horiz` = r_s calculado na tabela. Todo o resto do motor trata o buraco
+negro com as mesmas regras dos demais faróis — **só muda a escala da
+morte**: não há fotosfera; a fronteira é o horizonte.
+
+### O que acontece perto dele
+
+**Gravidade.** É a mesma lei `a = −μr̂/r²` — nada de exótico na
+integração. A diferença é que o poço vai fundo de verdade: na órbita
+baixa a velocidade local passa de 0,1 c e a velocidade de escape chega a
+frações de c (o painel mostra `v de escape local` em c).
+
+**Os alertas** — por faixas de distância em unidades de r_s:
+
+```
+d < 1,15·r_s  →  HORIZONTE DE EVENTOS IMINENTE — sem retorno
+d < 1,5·r_s   →  ESFERA DE FÓTONS — a luz orbita aqui
+d < 6·r_s     →  ABAIXO DO ISCO — nenhuma órbita circular estável
+d < 1.000·r_s →  MARÉS EXTREMAS — τ/t = √(1 − r_s/d)
+d < 10⁵·r_s   →  POÇO PROFUNDO — τ/t e distância ao horizonte
+```
+
+A telemetria do painel CORPO vira relatório relativístico: `r_s`,
+`distância ao horizonte`, **dilatação τ/t = √(1 − r_s/d)** (o fator de
+Schwarzschild — o tempo passa mais devagar para a nave vista de longe) e
+`v de escape local = c·√(r_s/d)`.
+
+**O disco de acreção.** Plano fino inclinado ~22° contra a eclíptica, do
+ISCO ao raio externo (~2.200 km ≈ 22 r_s). Atravessá-lo — ou permanecer
+dentro — incinera: `INCINERADA — entrou no disco de acreção`. O teste de
+travessia usa a normal n̂ = (0, 0,927, 0,375): altura sobre o plano
+`h = rel·n̂ < 66 km` com raio no plano `ρ ∈ [2,5·r_s, 1,05·r_disco]` — e a
+mesma normal desenha o disco no render.
+
+**O horizonte.** Se a posição da nave — ou o segmento de um passo de
+física — tocar a esfera de r_s, `ENGOLIDA`: *"A nave cruzou o horizonte
+de eventos de Gaia BH3 — nem a luz escapa de volta."* Como r_s tem só
+97,5 km, o cheque é 3D (`segMinDist3`) — passar "por cima" do buraco não
+mata, só atravessar a esfera. Os passos adaptativos afunilam a 2 ms
+perto do horizonte, mas mesmo que o passo salte por cima, o segmento
+entrega a travessia.
+
+### O visual — Gargantua de geometria e partículas
+
+O buraco é composto de três camadas desenhadas por frame:
+
+**1. A sombra** — esfera negra comum que **oculta** as estrelas atrás
+dela (write-depth). Escala "colossal": o raio renderizado cresce até
+10× o real conforme a nave se aproxima, travado para nunca engolfar a
+nave visualmente — de longe o buraco já domina o céu, de perto ele
+enche a tela de verdade.
+
+**2. A textura assada** — uma textura procedural de 256² num quad voltado
+à câmera (blend aditivo): elipse do disco com temperatura por raio,
+anel de fótons em gaussiana fina na borda da sombra e o arco lensado —
+a face de trás do disco dobrada por cima/baixo.
+
+**3. As partículas** — 720 pontos em órbita no plano do disco (a mesma
+normal (0, 0,927, 0,375) que a física usa para incinerar — o disco que
+você vê é o disco que mata). Cada partícula tem:
+
+```
+raio     ρ ∈ [sombra, 1,1·r_disco]   — densidade ∝ r^-1,6
+ângulo   a = a₀ + t·ω(ρ),  ω ∝ ρ^-3/2 — rotação kepleriana diferencial
+cor      branco-quente → laranja → vermelho profundo (temperatura)
+Doppler  lado que se aproxima da câmera ×1,7, que recua ×0,55
+```
+
+mais ~200 partículas de arco num anel no plano da tela ao redor da
+sombra — só os trechos superior e inferior desenhados, imitando o
+"capacete" do Gargantua (a lente dobra a face de trás do disco por
+sobre o horizonte). O resultado é um disco que **gira de verdade**, com
+o redemoinho da rotação diferencial visível.
+
+É aproximação honesta: o disco real de Gargantua sai de ray-tracing
+relativista (o "Interstellar" usou o código de Kip Thorne); aqui o
+efeito líquido sai de uma textura 2D + 920 quads — e é exatamente por
+isso que não trava.
+
+### Chegada — e os dois bugs que ela revelou
+
+A dobra desengata a **50.000 km** do centro (`rArr = 1e8` m, a nave para
+em rArr·0,5) e insere órbita circular — ~9.200 km/s ≈ 0,03 c, ~510 r_s,
+seguro acima do disco. A previsão de trajetória integra o μ do buraco e
+marca `IMPACTO PREVISTO — Gaia BH3` quando a linha de queda cruza r_s.
+
+Chegar tão perto expôs dois bugs que nenhum outro destino revelaria:
+
+**A fuga balística.** A gravidade dos faróis só liga quando `warpV < 0,5`
+— e a bolha decaía suavemente de ~10⁵c para não cortar o efeito visual.
+Em timewarp alto, esse decaimento durava milhões de segundos-sim: a nave
+chegava, ganhava a órbita circular de 9.360 km/s e saía voando em linha
+reta sem gravidade nenhuma — encontramos ela a 50 UA de distância,
+escapada. Correção: na chegada `warpV` cai direto para 0,4 — a física
+liga no instante do desengate e o fade visual continua.
+
+**A órbita de um segundo.** A 50.000 km de 33 M☉ o período orbital é
+~1,4 s — e o passo adaptativo liberava 2 s: a órbita virava salto
+numérico e se destruía numa iteração. Correção: perto de um buraco
+negro o passo é limitado a **1% do tempo dinâmico local √(r³/μ)** —
+a escala de tempo do próprio poço dita o passo, não mais faixas fixas
+de altitude.
+
+E um terceiro, de desempenho: com passos de milissegundos, o timewarp
+alto pedia ~10⁵ integrações por quadro — o jogo "travava". `advance()`
+ganhou teto de 4.000 sub-passos por frame: perto do horizonte o relógio
+da missão simplesmente anda mais devagar que o timewarp pedido, em vez
+de congelar a tela.
+
+### Os dois relógios — o tempo da nave não é o da Terra
+
+A nave agora carrega um segundo relógio, `clockShip`: o **tempo próprio
+τ**, integrado a cada sub-passo de física:
+
+```
+dτ/dt = √(1 − r_s/d)   ·   √(1 − v²/c²)
+        gravitacional        cinemática
+```
+
+O fator gravitacional usa o primário local (r_s = 2μ/c² de qualquer
+corpo — só é mensurável perto do BH); o cinemático usa a velocidade
+real da nave. Dentro da bolha de dobra τ = t — o interior da métrica
+é plano, coerente com a gravidade desligada lá dentro. A Terra conta
+o tempo coordenado `st.clock`.
+
+O painel INFO da cabine mostra as duas datas — `Data na nave` (τ) e
+`Data na Terra` (t), data civil a partir da época de lançamento
+**14/03/2037** — e, quando divergem mais de meio segundo, a linha
+`Defasagem τ`. Verificado em simulação: **100 dias de órbita a 52 mil
+km do horizonte deixaram a nave ~3,3 horas atrasada** — o efeito de
+Miller planet em escala de jogo.
+
+### O que ainda é Newtoniano
+
+Aos ~0,1 c nas órbitas baixas a mecânica do jogo já grita por relatividade:
+não há precessão relativística do periastro, não há espaguetificação
+simulada (só o aviso) e a geodésica dentro da esfera de fótons é
+newtoniana — a velocidade orbital usa o μ clássico, não a métrica. O que
+já é relativista de verdade: a dilatação do tempo próprio (τ integra e
+as datas divergem — ver "Os dois relógios") e o horizonte como fronteira
+absoluta — entrou, acabou.
+
+---
+
+## Capítulo 31 — Limitações honestas da Parte II
 
 O que a dobra **não** modela (de propósito):
 
@@ -1290,6 +1501,9 @@ O que a dobra **não** modela (de propósito):
   um ponto; GC e Andrômeda são faróis simbólicos
 - **Órbitas inclinadas dos exoplanetas** — nada orbita os faróis; são
   fontes pontuais de gravidade
+- **Dilatação só no primário local** — o τ da nave soma a dilatação do
+  corpo/farol dominante; poços sobrepostos (Sol+BH) não se compõem, e a
+  Terra é tomada como tempo coordenado puro
 - **A energia exótica não custa nada** — mostramos −15 M☉, mas não há
   "combustível de dobra"; engatar é livre
 - **Curvas temporais fechadas** — os avisos existem, o paradoxo não é
@@ -1302,4 +1516,4 @@ aberração visual do túnel.
 
 ---
 
-*Fim da Parte II. Que suas bolhas sejam estáveis e seus poços, orbitáveis.*
+*Fim da Parte II. Que suas bolhas sejam estáveis, seus poços orbitáveis — e seus horizontes, respeitados.*

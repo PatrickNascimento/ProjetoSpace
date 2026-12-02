@@ -22,6 +22,17 @@ void uiStartGame();
 void uiMouse(float x, float y);   // posição do cursor (hover / partículas)
 bool uiMouseDown(float x, float y);   // true = a UI capturou (arraste de slider)
 bool uiWheel(int delta);              // true = consumido (scroll da lista de destinos)
+void uiScrollDest(float d);           // scroll programático da lista (debug)
+void uiSetCpInfo(bool on);            // painel INFO da cabine (debug)
+void uiToggleAdmin();                 // F3 — painel administrativo
+void uiSetComboDbg(int o);            // combobox aberto (debug)
+void uiDumpBtns();                      // debug: despeja os rects dos botões
+void uiToggleMissions();                // debug: abre/fecha o painel MISSÕES
+void uiAchTest();                       // debug: dispara o FX de conquista
+bool admTwOk(int i);                  // multiplicador de tempo i liberado?
+bool admWarpOn();                     // menu dobra ativado no F3?
+bool admBodyOn(int i);                // astro i disponível?
+bool admDestOn(int k);                // farol de dobra k visível?
 void uiMouseUp();
 
 // menu do ESC: pausa a simulação; uiQuitReq pede ao main para fechar o jogo
