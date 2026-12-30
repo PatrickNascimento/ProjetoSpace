@@ -28,6 +28,7 @@ void uiToggleAdmin();                 // F3 — painel administrativo
 void uiSetComboDbg(int o);            // combobox aberto (debug)
 void uiDumpBtns();                      // debug: despeja os rects dos botões
 void uiToggleMissions();                // debug: abre/fecha o painel MISSÕES
+extern int g_misSel;                    // missão aberta no popup (-1 = nenhuma)
 void uiAchTest();                       // debug: dispara o FX de conquista
 bool admTwOk(int i);                  // multiplicador de tempo i liberado?
 bool admWarpOn();                     // menu dobra ativado no F3?
@@ -41,6 +42,7 @@ extern double uiDt;                   // tempo real do quadro, p/ as animações
 
 // configuração do menu inicial (usada por L/Enter e pelo botão LANÇAR)
 extern const char* uiMat;   // "al" | "ti" | "cf"
+extern int uiShip;          // 0 = cargueiro padrão | 1 = NCC-1701
 extern int uiCrew;          // 1..6
 extern double uiFuelT;      // 200..1000 t
 extern int uiO2d;           // 7..400 dias

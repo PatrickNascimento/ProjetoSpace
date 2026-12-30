@@ -27,3 +27,6 @@ void gfxCamDir(float* d);
 void gfxCamPos(double* p);
 // debug: salva o frame atual em PNG
 void gfxScreenshot(const char* path);
+// modelo da nave (0 = cargueiro padrão, 1 = NCC-1701) — recria a malha ao trocar
+extern int gfxShipSel;
+void gfxSetShip(int sel);

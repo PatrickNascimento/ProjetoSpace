@@ -1,0 +1,8 @@
+const char* phasePt(const std::string& k);
+std::vector<D2D1_POINT_2F> textPts(const wchar_t* s, float pxH);
+void admSave();
+void admLoad();
+void admApply();
+void uiToast(const std::string& m);
+Lay layout();
+void dragApply(float mx, float my);

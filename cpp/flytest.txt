@@ -1,81 +1,47 @@
   phase→count clock=0
   toast: Contagem regressiva: 3…
-... real=2s clock=0 met=0.00d ph=count prim=earth alt=0km v=465 e=0.9966 rp=-6360 ra=0 tgt=moon dTgt=380400km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
+... real=2s clock=0 met=0.00d ph=count prim=earth alt=0km v=465 e=0.9966 rp=-6360 ra=0 tgt=neptune dTgt=4359977383km thr=0.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
   phase→ascent clock=0
   toast: IGNIÇÃO — decolagem!
   toast: Casco superaquecendo — 151 °C — reduza a velocidade
-... real=4s clock=200 met=0.00d ph=ascent prim=earth alt=70km v=1569 e=0.9674 rp=-6264 ra=94 tgt=moon dTgt=380215km thr=1.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
+... real=4s clock=197 met=0.00d ph=ascent prim=earth alt=68km v=1543 e=0.9685 rp=-6268 ra=91 tgt=neptune dTgt=4359979631km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
   phase→coastApo clock=373
   toast: Apoastro em 300.0 km — motor cortado
-  phase→circ clock=407
-... real=6s clock=620 met=0.01d ph=circ prim=earth alt=327km v=5712 e=0.4527 rp=-3846 ra=331 tgt=moon dTgt=378912km thr=1.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
-  toast: Casco superaquecendo — 153 °C — reduza a velocidade
-... real=8s clock=1330 met=0.02d ph=circ prim=earth alt=141km v=8536 e=0.1936 rp=116 ra=3231 tgt=moon dTgt=376176km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
-... real=10s clock=2330 met=0.03d ph=circ prim=earth alt=1101km v=7561 e=0.1946 rp=111 ra=3243 tgt=moon dTgt=379200km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
-... real=12s clock=3330 met=0.04d ph=circ prim=earth alt=2403km v=6428 e=0.1940 rp=114 ra=3236 tgt=moon dTgt=385756km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
-... real=14s clock=4330 met=0.05d ph=circ prim=earth alt=3149km v=5847 e=0.1934 rp=117 ra=3229 tgt=moon dTgt=390723km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
-  phase→orbit clock=4750
+  phase→circ clock=419
+  phase→orbit clock=635
   toast: Órbita de Terra estabelecida ✓
-  phase→tWait clock=4758
-  toast: Aguardando janela para Lua — acelere o tempo
-... real=16s clock=4985 met=0.06d ph=tWait prim=earth alt=3207km v=5849 e=0.1801 rp=297 ra=3225 tgt=moon dTgt=392103km thr=0.00 fuel=5000000 warp=200 ap=1 wt=0.0d pN=0 pB=-1km cdv=-1.0 cwhy=-1 pm=376917km@0.9d
-... real=18s clock=5385 met=0.06d ph=tWait prim=earth alt=3076km v=5947 e=0.1798 rp=298 ra=3223 tgt=moon dTgt=392084km thr=0.00 fuel=5000000 warp=200 ap=1 wt=0.0d pN=1 pB=141952km cdv=-1.0 cwhy=-1 pm=376923km@0.9d
-  phase→tBurn clock=5693
-  toast: Janela de transferência — ignição!
-... real=20s clock=5717 met=0.07d ph=tBurn prim=earth alt=2877km v=6423 e=0.1236 rp=1401 ra=3592 tgt=moon dTgt=391543km thr=1.00 fuel=5000000 warp=100 ap=1 wt=-0.0d pN=8 pB=65048km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
-... real=22s clock=5915 met=0.07d ph=tBurn prim=earth alt=2723km v=9284 e=0.9667 rp=2681 ra=528162 tgt=moon dTgt=390852km thr=1.00 fuel=5000000 warp=100 ap=1 wt=-0.0d pN=8 pB=65048km cdv=-1.0 cwhy=-1 pm=-1km@0.0d
-  phase→cruise clock=5920
-  toast: Transferência para Lua — cruzeiro iniciado
-... real=24s clock=6570 met=0.08d ph=cruise prim=earth alt=2518km v=10745 e=1.5615 rp=-1 ra=-1 tgt=moon dTgt=385659km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1424.1 cwhy=3 pm=-1km@0.0d
-... real=26s clock=7565 met=0.09d ph=cruise prim=earth alt=6899km v=9274 e=1.5663 rp=-1 ra=-1 tgt=moon dTgt=376335km thr=1.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1129.0 cwhy=0 pm=-1km@0.0d
-... real=28s clock=8545 met=0.10d ph=cruise prim=earth alt=13141km v=8211 e=1.5895 rp=-1 ra=-1 tgt=moon dTgt=367940km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1060.8 cwhy=3 pm=-1km@0.0d
-... real=30s clock=9540 met=0.11d ph=cruise prim=earth alt=19729km v=7568 e=1.5971 rp=-1 ra=-1 tgt=moon dTgt=360168km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1005.4 cwhy=3 pm=-1km@0.0d
-... real=32s clock=10535 met=0.12d ph=cruise prim=earth alt=26267km v=7165 e=1.6064 rp=-1 ra=-1 tgt=moon dTgt=352893km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=992.8 cwhy=3 pm=-1km@0.0d
-... real=34s clock=11535 met=0.13d ph=cruise prim=earth alt=32737km v=6877 e=1.6062 rp=-1 ra=-1 tgt=moon dTgt=345919km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=992.8 cwhy=3 pm=-1km@0.0d
-... real=36s clock=12535 met=0.15d ph=cruise prim=earth alt=39103km v=6666 e=1.6062 rp=-1 ra=-1 tgt=moon dTgt=339192km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=992.8 cwhy=3 pm=-1km@0.0d
-... real=38s clock=13535 met=0.16d ph=cruise prim=earth alt=45376km v=6504 e=1.6061 rp=-1 ra=-1 tgt=moon dTgt=332649km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=992.8 cwhy=3 pm=-1km@0.0d
-... real=40s clock=14535 met=0.17d ph=cruise prim=earth alt=51566km v=6376 e=1.6061 rp=-1 ra=-1 tgt=moon dTgt=326251km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=992.8 cwhy=3 pm=-1km@0.0d
-... real=42s clock=15530 met=0.18d ph=cruise prim=earth alt=57662km v=6288 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=319992km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=44s clock=16530 met=0.19d ph=cruise prim=earth alt=63732km v=6202 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=313788km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=46s clock=17530 met=0.20d ph=cruise prim=earth alt=69750km v=6129 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=307663km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=48s clock=18530 met=0.21d ph=cruise prim=earth alt=75720km v=6066 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=301607km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=50s clock=19530 met=0.23d ph=cruise prim=earth alt=81648km v=6012 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=295608km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=52s clock=20530 met=0.24d ph=cruise prim=earth alt=87538km v=5965 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=289661km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=54s clock=21530 met=0.25d ph=cruise prim=earth alt=93395km v=5923 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=283759km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=56s clock=22530 met=0.26d ph=cruise prim=earth alt=99221km v=5885 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=277896km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=58s clock=23530 met=0.27d ph=cruise prim=earth alt=105020km v=5852 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=272070km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=60s clock=24530 met=0.28d ph=cruise prim=earth alt=110794km v=5822 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=266276km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=62s clock=25530 met=0.30d ph=cruise prim=earth alt=116544km v=5794 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=260512km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=64s clock=26530 met=0.31d ph=cruise prim=earth alt=122273km v=5769 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=254775km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=66s clock=27530 met=0.32d ph=cruise prim=earth alt=127983km v=5747 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=249063km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=68s clock=28530 met=0.33d ph=cruise prim=earth alt=133675km v=5726 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=243375km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=70s clock=29530 met=0.34d ph=cruise prim=earth alt=139349km v=5706 e=1.6206 rp=-1 ra=-1 tgt=moon dTgt=237709km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=72s clock=30530 met=0.35d ph=cruise prim=earth alt=145008km v=5688 e=1.6207 rp=-1 ra=-1 tgt=moon dTgt=232064km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=74s clock=31530 met=0.36d ph=cruise prim=earth alt=150653km v=5672 e=1.6207 rp=-1 ra=-1 tgt=moon dTgt=226438km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-  toast: ⚠ EVASÃO AUTOMÁTICA — desviando de Terra
-... real=76s clock=32230 met=0.37d ph=cruise prim=earth alt=155249km v=7888 e=2.1070 rp=-1 ra=-1 tgt=moon dTgt=221865km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=78s clock=33230 met=0.38d ph=cruise prim=earth alt=163107km v=7873 e=2.1070 rp=-1 ra=-1 tgt=moon dTgt=214058km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=80s clock=34230 met=0.40d ph=cruise prim=earth alt=170953km v=7860 e=2.1071 rp=-1 ra=-1 tgt=moon dTgt=206272km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=82s clock=35230 met=0.41d ph=cruise prim=earth alt=178788km v=7848 e=2.1071 rp=-1 ra=-1 tgt=moon dTgt=198507km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=84s clock=36230 met=0.42d ph=cruise prim=earth alt=186613km v=7837 e=2.1071 rp=-1 ra=-1 tgt=moon dTgt=190765km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=86s clock=37230 met=0.43d ph=cruise prim=earth alt=194429km v=7827 e=2.1072 rp=-1 ra=-1 tgt=moon dTgt=183045km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=88s clock=38230 met=0.44d ph=cruise prim=earth alt=202236km v=7817 e=2.1073 rp=-1 ra=-1 tgt=moon dTgt=175349km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=90s clock=39230 met=0.45d ph=cruise prim=earth alt=210036km v=7809 e=2.1073 rp=-1 ra=-1 tgt=moon dTgt=167678km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=92s clock=40230 met=0.47d ph=cruise prim=earth alt=217827km v=7801 e=2.1074 rp=-1 ra=-1 tgt=moon dTgt=160034km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=94s clock=41230 met=0.48d ph=cruise prim=earth alt=225612km v=7793 e=2.1076 rp=-1 ra=-1 tgt=moon dTgt=152421km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=96s clock=42230 met=0.49d ph=cruise prim=earth alt=233391km v=7786 e=2.1077 rp=-1 ra=-1 tgt=moon dTgt=144840km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=98s clock=43230 met=0.50d ph=cruise prim=earth alt=241163km v=7780 e=2.1079 rp=-1 ra=-1 tgt=moon dTgt=137297km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=100s clock=44230 met=0.51d ph=cruise prim=earth alt=248930km v=7773 e=2.1082 rp=-1 ra=-1 tgt=moon dTgt=129796km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=102s clock=45230 met=0.52d ph=cruise prim=earth alt=256691km v=7768 e=2.1085 rp=-1 ra=-1 tgt=moon dTgt=122345km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=104s clock=46230 met=0.54d ph=cruise prim=earth alt=264448km v=7762 e=2.1089 rp=-1 ra=-1 tgt=moon dTgt=114951km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=106s clock=47230 met=0.55d ph=cruise prim=earth alt=272200km v=7758 e=2.1094 rp=-1 ra=-1 tgt=moon dTgt=107625km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=108s clock=48230 met=0.56d ph=cruise prim=earth alt=279947km v=7753 e=2.1101 rp=-1 ra=-1 tgt=moon dTgt=100382km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=110s clock=49230 met=0.57d ph=cruise prim=earth alt=287690km v=7749 e=2.1109 rp=-1 ra=-1 tgt=moon dTgt=93239km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=112s clock=50230 met=0.58d ph=cruise prim=earth alt=295430km v=7745 e=2.1120 rp=-1 ra=-1 tgt=moon dTgt=86220km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=114s clock=51230 met=0.59d ph=cruise prim=earth alt=303166km v=7741 e=2.1135 rp=-1 ra=-1 tgt=moon dTgt=79356km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=116s clock=52238 met=0.60d ph=cruise prim=earth alt=310963km v=7738 e=2.1155 rp=-1 ra=-1 tgt=moon dTgt=72635km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-... real=118s clock=53230 met=0.62d ph=cruise prim=earth alt=318629km v=7735 e=2.1182 rp=-1 ra=-1 tgt=moon dTgt=66278km thr=0.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
-  toast: Entrando na SOI de Lua
-  phase→capture clock=53530
-  toast: Inserção orbital em Lua
-TIMEOUT real=120s clock=53852 met=0.62d ph=capture prim=moon alt=62782km v=4407 e=162.0748 rp=-1 ra=-1 tgt=moon dTgt=62782km thr=1.00 fuel=5000000 warp=500 ap=1 wt=-0.0d pN=8 pB=65048km cdv=1082.9 cwhy=3 pm=-1km@0.0d
+  phase→escape clock=650
+  toast: Escapando da SOI de Terra rumo a Netuno
+  phase→cruise clock=717
+  toast: SOI ultrapassada — espaço interplanetário
+... real=6s clock=8950 met=0.10d ph=cruise prim=earth alt=194327km v=21465 e=5.6138 rp=-1 ra=-1 tgt=neptune dTgt=4360268368km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=7385722706.2 cwhy=0 pm=-1km@0.0d
+... real=8s clock=9380 met=0.11d ph=cruise prim=earth alt=202375km v=16255 e=24.8589 rp=-1 ra=-1 tgt=neptune dTgt=4360280312km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=6925844836.6 cwhy=0 pm=-1km@0.0d
+... real=10s clock=9807 met=0.11d ph=cruise prim=earth alt=208044km v=11868 e=33.6218 rp=-1 ra=-1 tgt=neptune dTgt=4360289608km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=6629307104.1 cwhy=0 pm=-1km@0.0d
+... real=12s clock=10223 met=0.12d ph=cruise prim=earth alt=211682km v=10513 e=29.0397 rp=-1 ra=-1 tgt=neptune dTgt=4360296601km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=2158787.1 cwhy=0 pm=-1km@0.0d
+... real=15s clock=10663 met=0.12d ph=cruise prim=earth alt=215475km v=8779 e=14.4601 rp=-1 ra=-1 tgt=neptune dTgt=4360304205km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=1763644.7 cwhy=0 pm=-1km@0.0d
+... real=17s clock=11100 met=0.13d ph=cruise prim=earth alt=219391km v=9448 e=11.1597 rp=-1 ra=-1 tgt=neptune dTgt=4360312678km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=1364339.6 cwhy=0 pm=-1km@0.0d
+... real=19s clock=11540 met=0.13d ph=cruise prim=earth alt=224148km v=11942 e=26.4545 rp=-1 ra=-1 tgt=neptune dTgt=4360322631km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=1720904.0 cwhy=0 pm=-1km@0.0d
+... real=21s clock=11967 met=0.14d ph=cruise prim=earth alt=228996km v=12065 e=23.0523 rp=-1 ra=-1 tgt=neptune dTgt=4360332584km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=2355005.2 cwhy=0 pm=-1km@0.0d
+... real=23s clock=12387 met=0.14d ph=cruise prim=earth alt=233718km v=11209 e=21.4315 rp=-1 ra=-1 tgt=neptune dTgt=4360342278km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=3412816.7 cwhy=0 pm=-1km@0.0d
+... real=25s clock=12820 met=0.15d ph=cruise prim=earth alt=239302km v=15530 e=55.3082 rp=-1 ra=-1 tgt=neptune dTgt=4360352997km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=2020457.7 cwhy=0 pm=-1km@0.0d
+... real=28s clock=13243 met=0.15d ph=cruise prim=earth alt=245707km v=19221 e=136.4329 rp=-1 ra=-1 tgt=neptune dTgt=4360365177km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=388521.2 cwhy=0 pm=-1km@0.0d
+... real=30s clock=13657 met=0.16d ph=cruise prim=earth alt=252513km v=24016 e=249.4764 rp=-1 ra=-1 tgt=neptune dTgt=4360378427km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=1412798.3 cwhy=0 pm=-1km@0.0d
+... real=32s clock=14090 met=0.16d ph=cruise prim=earth alt=260558km v=28594 e=408.4568 rp=-1 ra=-1 tgt=neptune dTgt=4360393876km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=152236.4 cwhy=0 pm=-1km@0.0d
+... real=34s clock=14540 met=0.17d ph=cruise prim=earth alt=269307km v=33445 e=621.0546 rp=-1 ra=-1 tgt=neptune dTgt=4360410951km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=86086.1 cwhy=0 pm=-1km@0.0d
+... real=36s clock=14973 met=0.17d ph=cruise prim=earth alt=278098km v=38111 e=869.2012 rp=-1 ra=-1 tgt=neptune dTgt=4360428119km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=53488.8 cwhy=0 pm=-1km@0.0d
+... real=38s clock=15407 met=0.18d ph=cruise prim=earth alt=287245km v=42767 e=1161.0863 rp=-1 ra=-1 tgt=neptune dTgt=4360445696km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=31954.8 cwhy=0 pm=-1km@0.0d
+... real=41s clock=15843 met=0.18d ph=cruise prim=earth alt=297107km v=47040 e=1466.8507 rp=-1 ra=-1 tgt=neptune dTgt=4360463771km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=42606.5 cwhy=0 pm=-1km@0.0d
+... real=43s clock=16287 met=0.19d ph=cruise prim=earth alt=307611km v=45993 e=1405.3421 rp=-1 ra=-1 tgt=neptune dTgt=4360481725km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=542353.1 cwhy=0 pm=-1km@0.0d
+... real=45s clock=16723 met=0.19d ph=cruise prim=earth alt=318610km v=45051 e=1350.5268 rp=-1 ra=-1 tgt=neptune dTgt=4360499162km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=35486.6 cwhy=0 pm=-1km@0.0d
+... real=47s clock=17157 met=0.20d ph=cruise prim=earth alt=330264km v=45882 e=1416.1350 rp=-1 ra=-1 tgt=neptune dTgt=4360516394km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=40662.7 cwhy=0 pm=-1km@0.0d
+... real=49s clock=17600 met=0.20d ph=cruise prim=earth alt=343399km v=49649 e=1638.6372 rp=-1 ra=-1 tgt=neptune dTgt=4360534470km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=38643.3 cwhy=0 pm=-1km@0.0d
+... real=52s clock=18043 met=0.21d ph=cruise prim=earth alt=359117km v=55343 e=1985.5356 rp=-1 ra=-1 tgt=neptune dTgt=4360554276km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=54411.3 cwhy=0 pm=-1km@0.0d
+... real=54s clock=18493 met=0.21d ph=cruise prim=earth alt=376837km v=55054 e=1998.1562 rp=-1 ra=-1 tgt=neptune dTgt=4360575307km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=160007.8 cwhy=0 pm=-1km@0.0d
+... real=56s clock=18937 met=0.22d ph=cruise prim=earth alt=395942km v=58118 e=2119.5434 rp=-1 ra=-1 tgt=neptune dTgt=4360596897km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=42607.8 cwhy=0 pm=-1km@0.0d
+... real=58s clock=19383 met=0.22d ph=cruise prim=earth alt=415601km v=55414 e=1975.4277 rp=-1 ra=-1 tgt=neptune dTgt=4360618452km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=22009.7 cwhy=0 pm=-1km@0.0d
+... real=60s clock=19813 met=0.23d ph=cruise prim=earth alt=434726km v=56814 e=2048.8065 rp=-1 ra=-1 tgt=neptune dTgt=4360638942km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=97107.5 cwhy=0 pm=-1km@0.0d
+... real=63s clock=20243 met=0.23d ph=cruise prim=earth alt=454963km v=56238 e=2034.2690 rp=-1 ra=-1 tgt=neptune dTgt=4360660027km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=26095.3 cwhy=0 pm=-1km@0.0d
+... real=65s clock=20690 met=0.24d ph=cruise prim=earth alt=475197km v=53103 e=1869.7469 rp=-1 ra=-1 tgt=neptune dTgt=4360680870km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=30517.6 cwhy=0 pm=-1km@0.0d
+... real=67s clock=21130 met=0.24d ph=cruise prim=earth alt=495038km v=52422 e=1816.4735 rp=-1 ra=-1 tgt=neptune dTgt=4360700979km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=30043.0 cwhy=0 pm=-1km@0.0d
+... real=69s clock=21567 met=0.25d ph=cruise prim=earth alt=514137km v=51762 e=1832.9644 rp=-1 ra=-1 tgt=neptune dTgt=4360720127km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=573078.6 cwhy=0 pm=-1km@0.0d
+TIMEOUT real=70s clock=21727 met=0.25d ph=cruise prim=earth alt=521135km v=51797 e=1818.7534 rp=-1 ra=-1 tgt=neptune dTgt=4360727073km thr=1.00 fuel=5000000 warp=500000 ap=1 wt=-0.0d pN=0 pB=-1km cdv=201296.6 cwhy=0 pm=-1km@0.0d

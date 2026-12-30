@@ -1,0 +1,148 @@
+   26 bool uiMap = false;
+   27 bool uiWarp = false;                                   // painel DOBRA
+   29 static const int N_WARP_VSTEPS = 13;
+   30 static const double WARP_VSTEPS[13] = { 0.2, 0.5, 0.9, 1, 2, 5, 10, 50, 200, 1000, 10000, 50000
+   31 bool uiFullscreen = false;                 // janela cobrindo a tela (arte full)
+   32 bool uiSplash = true;                      // tela de abertura
+   33 bool uiStartReq = false;                   // main: entrar em tela cheia
+   34 static double g_splashOut = -1;            // instante do clique (transição de saída)
+   35 static float g_mouseX = -9999, g_mouseY = -9999;
+   36 static float g_destScr = 0;                                   // scroll da lista de destinos do
+   37 static float g_destView[4] = { 0, 0, 0, 0 };                  // viewport da lista (hit-test da
+   38 bool uiPause = false;                      // menu do ESC (pausa a simulação)
+   39 bool uiQuitReq = false;                    // main: fechar o jogo
+   40 static bool g_cpInfo = false;              // painel INFO no vidro da cabine
+   41 void uiSetCpInfo(bool on) { g_cpInfo = on; }
+   42 static int g_dragAct = 0;                  // slider sendo arrastado (0 = nenhum)
+   43 static D2D1_RECT_F g_dragR = {};
+   44 static float g_dragOX = 0, g_dragOY = 0;   // offset do ponto de agarre (painel flutuante)
+   46 static float g_wpx = -1e9f, g_wpy = -1e9f;
+   47 static bool  g_wtele = false;              // telemetria expandida (oculta por padrão)
+   48 static D2D1_RECT_F g_wPanR = {};           // retângulo atual do painel p/ engolir cliques
+   51 const char* uiMat = "al";
+   52 int uiCrew = 3;
+   53 double uiFuelT = 5000;                      // preset do combobox (t)
+   54 int uiO2d = 500;                            // preset do combobox (dias)
+   57 bool g_admin = false;
+   58 static bool g_misPan = false;                // painel MISSOES aberto
+   59 static bool g_retr = false;                  // painel MUDAR DESTINO aberto
+   60 static struct Adm {
+   69 static const double FUEL_PRE[] = { 1e3, 2e3, 5e3, 10e3, 50e3 };  // toneladas
+   70 static const int    O2_PRE[]   = { 200, 500, 1000, 5000, 10000 };// dias
+   71 static int g_comboOpen = 0;                 // 0 fechado · 1 propelente · 2 O₂
+   73 static void admSave() {
+   84 static void admLoad() {
+  106 bool admTwOk(int i) { return i >= 0 && i < N_WARPS && (i <= 4 || g_adm.tw[i]); }
+  107 bool admWarpOn() { return g_adm.warp; }
+  108 bool admBodyOn(int i) { return i >= 1 && i < 10 && g_adm.body[i]; }
+  109 bool admDestOn(int k) { return k >= 0 && k < N_WARP_DESTS && g_adm.warp && g_adm.dest[k]; }
+  112 static void admApply() {
+  123 void uiSetComboDbg(int o) { g_comboOpen = o; }
+  124 void uiToggleAdmin() {
+  129 static IDXGISwapChain* g_swap;
+  130 static ID2D1Factory1* d2f;
+  131 static ID2D1Device* d2dev;
+  132 static ID2D1DeviceContext* d2;
+  133 static IDWriteFactory* dw;
+  134 static IDWriteTextFormat* fMono, * fMonoS, * fTitle, * fBig;
+  135 static IDWriteTextFormat* fRow, * fRowV, * fBtnL;   // linhas da telemetria · letras do botão d
+  136 static ID2D1SolidColorBrush* bFx;                   // pincel de cor variável (efeitos)
+  137 static ID2D1SolidColorBrush* bGreen, * bDim, * bCyan, * bOrange, * bRed, * bPanel, * bWhite, * 
+  138 static ID2D1SolidColorBrush* bBorder, * bBtn, * bBtnOn, * bLabel;
+  139 static ID2D1Bitmap1* bmpCpCut = nullptr, * bmpCpFull = nullptr;
+  140 static int W = 1600, H = 900;
+  142 static void txt(IDWriteTextFormat* f, const std::wstring& s, float x, float y, float w, float h
+  143 static float hsh(unsigned n);
+  144 static std::string fmtKmJ(double m);
+  145 static std::string fmtDistW(double m);   // distância p/ dobra (al/UA/km)
+  146 static float txtW(IDWriteTextFormat* f, const std::wstring& s);
+  149 enum Act {
+  192 struct Btn { D2D1_RECT_F r; int act; float aux; const wchar_t* tip; };
+  193 static std::vector<Btn> g_btns;
+  194 static void btn(float x, float y, float w, float h, int act, float aux = 0) {
+  197 static void btnDraw(float x, float y, float w, float h, const wchar_t* s,
+  211 struct Toast2 { std::wstring msg; double t; };
+  212 static std::deque<Toast2> toasts;
+  213 static double uiClock = 0;
+  214 double uiDt = 1.0 / 60;                    // tempo real do quadro (main atualiza)
+  217 static std::wstring w8(const std::string& s) {
+  224 static void txt(IDWriteTextFormat* f, const std::wstring& s, float x, float y, float w, float h
+  229 static void txtC(IDWriteTextFormat* f, const std::wstring& s, float cx, float y, float h, ID2D1
+  239 static void txtS(const std::wstring& s, float x, float y, float w, float h, float px, bool bold
+  261 static void line(float x1, float y1, float x2, float y2, ID2D1Brush* b, float w = 1) {
+  264 static void dot(float x, float y, float r, ID2D1Brush* b) {
+  267 static void ring(float x, float y, float r, ID2D1Brush* b, float w = 1) {
+  270 static void panel(float x, float y, float w, float h) {
+  275 static std::string fmtMet(double s) {
+  284 static std::string fmtKm(double m) {
+  293 static const char* phasePt(const std::string& k) {
+  304 bool uiInit(ID3D11Device* dev, IDXGISwapChain* swap) {
+  375 void uiResize(int w, int h) { W = w; H = h; }
+  376 void uiShutdown() {}
+  377 void uiToast(const std::string& m) {
+  385 struct Lay { float barY, warpY, navCx, navCy, navR, ctrlX, ctrlY, ctrlW, ctrlH; };
+  386 static Lay layout() {
+  398 static bool hitRect(const D2D1_RECT_F& a, const D2D1_RECT_F& b) {
+  403 static void drawNavball(float cx, float cy, float R) {
+  427 static void drawMap() {
+  500 static std::string fmtT(double s) {
+  511 static const double EPOCH_S = 2119401600.0;
+  512 static std::string fmtDate(double tSim) {
+  529 static std::string fmtVel(double ms) {
+  539 static double warpAppSpeed() {
+  548 static std::string fmtAppV(double ms) {
+  554 static std::string warnText(const Orb& el, const Body& prim) {
+  596 static void drawADI(float cx, float cy, float R, const Vec3& relR, const Vec3& relV) {
+  650 static void drawDust(float cx, float cy, float maxR, float tt, float fade, float stretch, int n
+  670 static void drawWarpTunnel() {
+  737 static void drawGlassHUD(const Vec3& relR, const Vec3& relV, double alt,
+  867 static float cockpitGT() {
+  878 static void drawCockpit(const Vec3& relR, const Vec3& relV, const Orb& el, double alt, const st
+ 1129 static void drawEva() {
+ 1143 static void drawVignette() {
+ 1163 static void drawControls() {
+ 1225 static std::string fmtDistW(double m) {
+ 1234 static std::string fmtMassW(double kg) {
+ 1243 static std::string fmtTimeW(double s) {
+ 1257 static bool warpCanEngage() {
+ 1265 static void glowBorder(float bx, float by, float bw, float bh) {
+ 1281 static void drawWarpPanel() {
+ 1387 static void drawActionBar() {
+ 1434 static void drawMenu() {
+ 1598 static void drawBanner(const Orb& el, const Body& prim) {
+ 1607 static void dragApply(float mx, float my) {
+ 1624 bool uiMouseDown(float mx, float my) {
+ 1639 void uiMouseUp() { g_dragAct = 0; }
+ 1641 void uiScrollDest(float d) { g_destScr += d; }
+ 1643 bool uiWheel(int delta) {
+ 1650 void uiMouse(float x, float y) {
+ 1656 bool uiClick(float mx, float my) {
+ 1856 static float txtW(IDWriteTextFormat* f, const std::wstring& s) {
+ 1864 static std::string grpInt(double v) {
+ 1875 static std::string fmtKmJ(double m) {
+ 1886 bool uiTestAct(const char* name) {
+ 1900 static std::string etaText(const Orb& el) {
+ 1916 static void drawChips() {
+ 1934 static void drawMusic() {
+ 1953 static const float TELE_W = 284, TELE_Y = 56;
+ 1954 static float drawTelemetry(const Body& prim, const Vec3& relR, const Vec3& relV, const Orb& el,
+ 2149 struct TitlePt { float x, y, a, b, c; };
+ 2150 static std::vector<TitlePt> g_tp;
+ 2151 static float g_tpAR = 0.12f;               // altura/largura do bloco de texto
+ 2152 static float hsh(unsigned n) {
+ 2156 static void buildTitlePts() {
+ 2194 void uiStartGame() {
+ 2199 static void drawSplash() {
+ 2320 static void drawPause() {
+ 2399 static void drawMissions() {
+ 2440 static void drawRetarget() {
+ 2491 struct Prt { float sx, sy, tx, ty, dl, wx, wy; };
+ 2492 static struct AchFx {
+ 2499 static std::vector<D2D1_POINT_2F> textPts(const wchar_t* s, float pxH) {
+ 2549 void achSpawn(const std::wstring& word, int xp, bool ach) {
+ 2571 static void achDraw() {
+ 2604 static void drawAdmin() {
+ 2686 void uiToggleMissions() { g_misPan = !g_misPan; }
+ 2687 void uiAchTest() { achSpawn(L"CONQUISTA DESBLOQUEADA", 1000, true); }
+ 2688 void uiDumpBtns() {
+ 2694 void uiDraw() {
